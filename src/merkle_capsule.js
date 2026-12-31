@@ -16,18 +16,63 @@ export function sanitizeText(value, maxLen = 280) {
   return value.replace(CONTROL_RE, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
 }
 
+function isDisallowedIpv4Tuple(a, b, c, d) {
+  if ([a, b, c, d].some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
 function isDisallowedHost(hostname) {
-  const host = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
-  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
+  const host = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (
+    !host ||
+    host === "localhost" ||
+    host === "ip6-localhost" ||
+    host === "ip6-loopback" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal") ||
+    host.endsWith(".arpa")
+  ) {
     return true;
   }
-  if (host === "::1" || host === "0.0.0.0") return true;
-  if (/^127\./.test(host) || /^10\./.test(host) || /^169\.254\./.test(host) || /^192\.168\./.test(host)) {
+  if (host === "::" || host === "::1" || host === "0:0:0:0:0:0:0:0" || host === "0:0:0:0:0:0:0:1") {
     return true;
   }
-  const m172 = /^172\.(\d{1,3})\./.exec(host);
-  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) {
+  if (/^\d+$/.test(host) || /^0x[0-9a-f]+$/i.test(host)) {
     return true;
+  }
+  const dotted = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
+  if (dotted) {
+    const parts = dotted.slice(1);
+    if (parts.some((p) => p.length > 1 && p.startsWith("0"))) return true;
+    return isDisallowedIpv4Tuple(Number(parts[0]), Number(parts[1]), Number(parts[2]), Number(parts[3]));
+  }
+  if (/^[0-9a-fx.]+$/i.test(host) && host.includes(".")) {
+    return true;
+  }
+  if (host.includes(":")) {
+    if (/^(fc|fd)[0-9a-f]{2}:/i.test(host) || /^fe[89ab][0-9a-f]:/i.test(host) || /^ff[0-9a-f]{2}:/i.test(host)) {
+      return true;
+    }
+    const v4MappedDotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
+    if (v4MappedDotted) {
+      return isDisallowedHost(v4MappedDotted[1]);
+    }
+    const v4MappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(host);
+    if (v4MappedHex) {
+      const hi = Number.parseInt(v4MappedHex[1], 16);
+      const lo = Number.parseInt(v4MappedHex[2], 16);
+      return isDisallowedIpv4Tuple((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff, lo & 0xff);
+    }
+    if (host.startsWith("64:ff9b:") || host.startsWith("::ffff:")) {
+      return true;
+    }
   }
   return false;
 }
@@ -286,8 +331,11 @@ export function buildMerkleCapsule(rawList, ownerHandle = "dustin") {
 }
 
 export function verifyMerkleProof(milestone, siblings, expectedRoot) {
-  if (!milestone || !Array.isArray(siblings) || typeof expectedRoot !== "string") {
+  if (!milestone || !Array.isArray(siblings) || typeof expectedRoot !== "string" || !/^[0-9a-f]{64}$/.test(expectedRoot)) {
     return { valid: false, computedRoot: "", leafHash: "", error: "Invalid proof payload" };
+  }
+  if (siblings.length > 32) {
+    return { valid: false, computedRoot: "", leafHash: "", error: "Merkle proof exceeds maximum depth" };
   }
   let normalized;
   try {
@@ -307,6 +355,74 @@ export function verifyMerkleProof(milestone, siblings, expectedRoot) {
     valid: acc === expectedRoot,
     computedRoot: acc,
     leafHash,
+  };
+}
+
+/**
+ * Exports a compact selective-disclosure proof card for a single milestone so
+ * callers can verify one 2026 achievement against a sealed Merkle root without
+ * exposing the rest of the archive.
+ */
+export function exportSelectiveProof(capsule, milestoneId) {
+  if (!capsule || typeof capsule !== "object" || !Array.isArray(capsule.milestones) || !Array.isArray(capsule.proofs)) {
+    throw new Error("Valid sealed capsule is required");
+  }
+  const targetId = sanitizeText(milestoneId || "", 64);
+  if (!targetId) {
+    throw new Error("milestoneId is required");
+  }
+  const milestone = capsule.milestones.find((m) => m.id === targetId);
+  const proof = capsule.proofs.find((p) => p.milestoneId === targetId);
+  if (!milestone || !proof) {
+    throw new Error(`Milestone "${targetId}" not found in capsule`);
+  }
+  return {
+    schema: "chronocapsule-proof/v1",
+    year: capsule.year || 2026,
+    owner: capsule.owner || "dustin",
+    merkleRoot: capsule.merkleRoot,
+    milestoneCount: capsule.milestoneCount ?? capsule.milestones.length,
+    milestone,
+    leafHash: proof.leafHash,
+    siblings: proof.siblings,
+  };
+}
+
+export function verifySelectiveProofCard(card, expectedMerkleRoot = undefined) {
+  if (!card || typeof card !== "object" || Array.isArray(card)) {
+    return { valid: false, error: "Selective proof card must be a JSON object" };
+  }
+  if (card.schema !== "chronocapsule-proof/v1") {
+    return { valid: false, error: `Unsupported selective proof schema "${card.schema ?? ""}"` };
+  }
+  if (typeof card.merkleRoot !== "string" || !/^[0-9a-f]{64}$/.test(card.merkleRoot)) {
+    return { valid: false, error: "Invalid or missing merkleRoot" };
+  }
+  if (expectedMerkleRoot !== undefined && expectedMerkleRoot !== null && expectedMerkleRoot !== "") {
+    if (typeof expectedMerkleRoot !== "string" || !/^[0-9a-f]{64}$/.test(expectedMerkleRoot)) {
+      return { valid: false, error: "Invalid expectedMerkleRoot" };
+    }
+    if (card.merkleRoot !== expectedMerkleRoot) {
+      return {
+        valid: false,
+        error: "Selective proof root does not match expectedMerkleRoot",
+        merkleRoot: card.merkleRoot,
+        expectedMerkleRoot,
+      };
+    }
+  }
+  const proofRes = verifyMerkleProof(card.milestone, card.siblings, card.merkleRoot);
+  const leafMatches = card.leafHash === undefined || card.leafHash === proofRes.leafHash;
+  return {
+    valid: proofRes.valid && leafMatches,
+    schema: card.schema,
+    owner: typeof card.owner === "string" ? card.owner : "",
+    milestoneId: card.milestone?.id || "",
+    merkleRoot: card.merkleRoot,
+    computedRoot: proofRes.computedRoot,
+    leafHash: proofRes.leafHash,
+    leafMatches,
+    error: !proofRes.valid ? proofRes.error || "Merkle proof verification failed" : leafMatches ? undefined : "leafHash mismatch",
   };
 }
 

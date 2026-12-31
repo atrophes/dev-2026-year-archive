@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
+import http from "node:http";
 import test from "node:test";
 
-import { buildMerkleCapsule, canonicalJson, verifyMerkleProof, verifyProofBundle } from "../src/merkle_capsule.js";
+import {
+  buildMerkleCapsule,
+  canonicalJson,
+  exportSelectiveProof,
+  sanitizeHttpsUrl,
+  verifyMerkleProof,
+  verifyProofBundle,
+  verifySelectiveProofCard,
+} from "../src/merkle_capsule.js";
 import {
   buildSolanaMemoTransaction,
   decodeBase58,
@@ -243,12 +252,33 @@ test("6. HTTP server security headers, payload guards, exports, and 20x concurre
     assert.ok(fallbackData.synthesisWarning.includes("Gemini fallback used"));
 
     const oversized = JSON.stringify({ milestones: [{ date: "2026-01-01", title: "x".repeat(1200000) }] });
-    const tooLargeRes = await fetch(`${baseUrl}/api/capsule`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: oversized,
+    const tooLargeStatus = await new Promise((resolve, reject) => {
+      let resolved = false;
+      const req = http.request(
+        `${baseUrl}/api/capsule`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(oversized),
+          },
+        },
+        (res) => {
+          res.resume();
+          if (!resolved) {
+            resolved = true;
+            resolve(res.statusCode);
+          }
+        }
+      );
+      req.on("error", (err) => {
+        if (!resolved && err.code !== "EPIPE" && err.code !== "ECONNRESET") {
+          reject(err);
+        }
+      });
+      req.end(oversized);
     });
-    assert.equal(tooLargeRes.status, 413);
+    assert.equal(tooLargeStatus, 413);
 
     const htmlRes = await fetch(`${baseUrl}/api/export/html`, {
       method: "POST",
@@ -439,7 +469,7 @@ test("8. v0.3.0 duplicate IDs, credentialed repoUrl guard, bundle count tamperin
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   try {
     const health = await (await fetch(`${baseUrl}/healthz`)).json();
-    assert.equal(health.version, "0.4.0");
+    assert.equal(health.version, "0.5.0");
 
     const badTxRes = await fetch(`${baseUrl}/api/solana/inspect`, {
       method: "POST",
@@ -543,6 +573,154 @@ test("9. v0.4.0 multi-instruction Solana tx (ComputeBudget + Memo), CPI logs, SS
       body: JSON.stringify({ owner: "dustin", repoUrl: "javascript:alert(1)" }),
     });
     assert.equal(badMdRepo.status, 400);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("10. v0.5.0 IPv4/IPv6 SSRF guards, selective-disclosure cards, multi-memo priority & Solana bounds", async () => {
+  // Extended SSRF protections
+  assert.equal(sanitizeHttpsUrl("https://[::ffff:127.0.0.1]/secret"), "");
+  assert.equal(sanitizeHttpsUrl("https://[::ffff:169.254.169.254]/latest"), "");
+  assert.equal(sanitizeHttpsUrl("https://2130706433/admin"), "");
+  assert.equal(sanitizeHttpsUrl("https://0177.0.0.1/admin"), "");
+  assert.equal(sanitizeHttpsUrl("https://100.64.0.1/internal"), "");
+  assert.equal(sanitizeHttpsUrl("https://localhost./"), "");
+  assert.equal(sanitizeHttpsUrl("https://metadata.google.internal/"), "");
+  assert.equal(sanitizeHttpsUrl("https://github.com/atrophes/dev-2026-year-archive"), "https://github.com/atrophes/dev-2026-year-archive");
+
+  const cap = buildMerkleCapsule(SAMPLE_2026_MILESTONES, "dustin");
+  const card = exportSelectiveProof(cap, cap.milestones[4].id);
+  assert.equal(card.schema, "chronocapsule-proof/v1");
+  const cardOk = verifySelectiveProofCard(card, cap.merkleRoot);
+  assert.equal(cardOk.valid, true);
+  assert.equal(cardOk.leafMatches, true);
+
+  const wrongRoot = verifySelectiveProofCard(card, "f".repeat(64));
+  assert.equal(wrongRoot.valid, false);
+  const tamperedLeaf = verifySelectiveProofCard({ ...card, leafHash: "0".repeat(64) });
+  assert.equal(tamperedLeaf.valid, false);
+  assert.equal(tamperedLeaf.leafMatches, false);
+
+  const deepSibs = verifyMerkleProof(cap.milestones[0], Array.from({ length: 33 }, () => "a".repeat(64)), cap.merkleRoot);
+  assert.equal(deepSibs.valid, false);
+  assert.match(deepSibs.error, /maximum depth/);
+
+  // Multi-memo tx: decoy MemoSq4g... at ix0, valid CHRONO2026 MemoSq4g... at ix1
+  const payer = decodeBase58(SOLANA_SYSTEM_PROGRAM_ID);
+  const memoProg = decodeBase58(SOLANA_MEMO_V2_PROGRAM_ID);
+  const blockhash = new Uint8Array(32).fill(3);
+  const decoyBytes = new TextEncoder().encode("decoy:not-chrono");
+  const memoText = formatChronoMemo({
+    year: 2026,
+    merkleRoot: cap.merkleRoot,
+    milestoneCount: cap.milestoneCount,
+    owner: "dustin",
+  });
+  const memoBytes = new TextEncoder().encode(memoText);
+  const multiMemoMsg = Buffer.concat([
+    Buffer.from([1, 0, 1]),
+    Buffer.from([2]),
+    Buffer.from(payer),
+    Buffer.from(memoProg),
+    Buffer.from(blockhash),
+    Buffer.from([2]),
+    Buffer.from([1, 1, 0, decoyBytes.length]),
+    Buffer.from(decoyBytes),
+    Buffer.from([1, 1, 0, memoBytes.length]),
+    Buffer.from(memoBytes),
+  ]);
+  const multiMemoTx = Buffer.concat([Buffer.from([1]), Buffer.alloc(64, 0), multiMemoMsg]);
+  const inspected = inspectSolanaMemoTransaction(multiMemoTx.toString("base64"));
+  assert.equal(inspected.valid, true);
+  assert.equal(inspected.memoInstructionCount, 2);
+  assert.equal(inspected.memoInstructionIndex, 1);
+  assert.equal(inspected.parsedMemo.merkleRoot, cap.merkleRoot);
+
+  // Reject duplicate account keys in Solana message
+  const dupKeyMsg = Buffer.concat([
+    Buffer.from([1, 0, 1]),
+    Buffer.from([2]),
+    Buffer.from(payer),
+    Buffer.from(payer),
+    Buffer.from(blockhash),
+    Buffer.from([1, 1, 1, 0, memoBytes.length]),
+    Buffer.from(memoBytes),
+  ]);
+  const dupKeyTx = Buffer.concat([Buffer.from([1]), Buffer.alloc(64, 0), dupKeyMsg]);
+  assert.throws(() => inspectSolanaMemoTransaction(dupKeyTx.toString("base64")), /Duplicate account key/);
+
+  // Reject unformatted substring spoof in verifySolanaMemoSignature
+  const fakeSig = encodeBase58(new Uint8Array(64).fill(8));
+  const spoofVerify = await verifySolanaMemoSignature({
+    signature: fakeSig,
+    expectedMerkleRoot: cap.merkleRoot,
+    network: "devnet",
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            slot: 101,
+            meta: { err: null, logMessages: [`Program log: Memo (len 70): "spoof:${cap.merkleRoot}"`] },
+            transaction: { message: { instructions: [] } },
+          },
+        }),
+        { status: 200 }
+      ),
+  });
+  assert.equal(spoofVerify.verified, false);
+  assert.equal(spoofVerify.reason, "memo_root_mismatch");
+
+  // HTTP tests: /api/selective-proof, /api/verify-selective-proof, HEAD /metrics & /api/sample, static traversal
+  const server = createArchiveServer({ fetchImpl: async () => new Response("down", { status: 503 }) });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const selRes = await fetch(`${baseUrl}/api/selective-proof`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ milestoneId: cap.milestones[2].id }),
+    });
+    assert.equal(selRes.status, 200);
+    const selCard = await selRes.json();
+    assert.equal(selCard.schema, "chronocapsule-proof/v1");
+
+    const verSelRes = await fetch(`${baseUrl}/api/verify-selective-proof`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ card: selCard, expectedMerkleRoot: selCard.merkleRoot }),
+    });
+    assert.equal(verSelRes.status, 200);
+    const verSelJson = await verSelRes.json();
+    assert.equal(verSelJson.valid, true);
+
+    const headMetrics = await fetch(`${baseUrl}/metrics`, { method: "HEAD" });
+    assert.equal(headMetrics.status, 200);
+    const headSample = await fetch(`${baseUrl}/api/sample`, { method: "HEAD" });
+    assert.equal(headSample.status, 200);
+
+    const { port } = server.address();
+    const travStatus = await new Promise((resolve, reject) => {
+      const req = http.request({ host: "127.0.0.1", port, path: "/%2e%2e/package.json", method: "GET" }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(travStatus, 403);
+
+    const badPctStatus = await new Promise((resolve, reject) => {
+      const req = http.request({ host: "127.0.0.1", port, path: "/%ZZ", method: "GET" }, (res) => {
+        res.resume();
+        resolve(res.statusCode);
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    assert.equal(badPctStatus, 400);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

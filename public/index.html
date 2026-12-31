@@ -141,14 +141,17 @@
         </form>
 
         <div class="proof-box">
-          <h3>Selected Milestone Merkle Proof</h3>
+          <div class="section-head">
+            <h3>Selected Milestone Merkle Proof</h3>
+            <button id="btnExportSelectiveProof" class="btn btn-secondary btn-sm-inline" type="button">Download Selective Proof</button>
+          </div>
           <p id="proofStatus" class="verify-status">Click any milestone in the timeline to verify its inclusion proof.</p>
           <code id="proofDetails" class="mono-block">—</code>
         </div>
 
         <div class="proof-box">
-          <h3>Verify External Proof Bundle JSON</h3>
-          <textarea id="bundleJsonInput" rows="3" placeholder="Paste exported chronocapsule-2026.json (or { capsule }) to verify every Merkle proof" aria-label="Proof bundle JSON"></textarea>
+          <h3>Verify External Proof Bundle or Selective Card</h3>
+          <textarea id="bundleJsonInput" rows="3" placeholder="Paste chronocapsule-2026.json (full bundle) or chronocapsule-proof.json (selective disclosure card)" aria-label="Proof bundle JSON"></textarea>
           <div class="inline-controls">
             <button id="btnVerifyExternalBundle" class="btn btn-secondary btn-sm-inline" type="button">Verify Pasted JSON</button>
             <button id="btnLoadCurrentToVerifier" class="btn btn-ghost btn-sm-inline" type="button">Copy Current Bundle</button>

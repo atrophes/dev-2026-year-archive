@@ -255,17 +255,29 @@ export function inspectSolanaMemoTransaction(txBase64) {
   const numRequiredSignatures = msg[0];
   const numReadonlySigned = msg[1];
   const numReadonlyUnsigned = msg[2];
+  if (numRequiredSignatures < 1) {
+    throw new Error("Solana message must require at least 1 signature");
+  }
   if (sigCountInfo.value !== numRequiredSignatures) {
     throw new Error("Signature count does not match numRequiredSignatures header");
   }
+  if (numReadonlySigned > numRequiredSignatures) {
+    throw new Error("numReadonlySigned exceeds numRequiredSignatures");
+  }
 
   const acctCountInfo = decodeCompactU16(msg, 3);
+  if (acctCountInfo.value < 2 || numRequiredSignatures + numReadonlyUnsigned > acctCountInfo.value) {
+    throw new Error("Invalid Solana message header account bounds");
+  }
   let cursor = acctCountInfo.nextOffset;
   const accounts = [];
   for (let i = 0; i < acctCountInfo.value; i += 1) {
     if (cursor + 32 > msg.length) throw new Error("Truncated Solana account keys");
     accounts.push(encodeBase58(msg.subarray(cursor, cursor + 32)));
     cursor += 32;
+  }
+  if (new Set(accounts).size !== accounts.length) {
+    throw new Error("Duplicate account key in Solana message");
   }
   if (cursor + 32 > msg.length) throw new Error("Truncated Solana blockhash");
   const recentBlockhash = encodeBase58(msg.subarray(cursor, cursor + 32));
@@ -319,8 +331,19 @@ export function inspectSolanaMemoTransaction(txBase64) {
     throw new Error("Unexpected trailing bytes in Solana transaction");
   }
 
-  const memoIx = instructions.find((ix) => ix.programId === SOLANA_MEMO_V2_PROGRAM_ID) || instructions[0];
-  const memoText = new TextDecoder("utf-8", { fatal: true }).decode(memoIx.dataBytes);
+  const memoInstructions = instructions.filter((ix) => ix.programId === SOLANA_MEMO_V2_PROGRAM_ID);
+  const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+  let memoIx = memoInstructions.find((ix) => {
+    try {
+      return Boolean(parseChronoMemo(utf8Decoder.decode(ix.dataBytes)));
+    } catch {
+      return false;
+    }
+  });
+  if (!memoIx) {
+    memoIx = memoInstructions[0] || instructions[0];
+  }
+  const memoText = utf8Decoder.decode(memoIx.dataBytes);
   const parsedMemo = parseChronoMemo(memoText);
   const signedCount = sigCountInfo.value;
   const isUnsignedPlaceholder =
@@ -334,6 +357,7 @@ export function inspectSolanaMemoTransaction(txBase64) {
     feePayer: accounts[0] || "",
     programId: memoIx.programId,
     instructionCount: instructions.length,
+    memoInstructionCount: memoInstructions.length,
     memoInstructionIndex: memoIx.index,
     instructionPrograms: instructions.map((ix) => ix.programId),
     recentBlockhash,
@@ -413,7 +437,7 @@ export async function verifySolanaMemoSignature({
   const uniqueMemos = [...new Set(memoTexts)];
   const matchedMemo = uniqueMemos.find((txt) => {
     const parsed = parseChronoMemo(txt);
-    return parsed ? parsed.merkleRoot === expectedMerkleRoot : txt.includes(expectedMerkleRoot);
+    return Boolean(parsed && parsed.merkleRoot === expectedMerkleRoot);
   });
   const explorerUrl = `https://explorer.solana.com/tx/${encodeURIComponent(signature)}${
     network === "devnet" ? "?cluster=devnet" : ""

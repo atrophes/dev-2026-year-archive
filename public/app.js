@@ -297,6 +297,27 @@ document.getElementById("btnVerifyBundle").addEventListener("click", async () =>
   }
 });
 
+document.getElementById("btnExportSelectiveProof").addEventListener("click", async () => {
+  const capsule = state.bundle?.capsule;
+  if (!capsule) return;
+  const targetId = state.selectedMilestoneId || capsule.milestones[0]?.id;
+  try {
+    const card = await fetchJson("/api/selective-proof", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        owner: capsule.owner,
+        milestones: capsule.milestones,
+        milestoneId: targetId,
+      }),
+    });
+    downloadText(`selective-proof-${card.milestone.id}.json`, "application/json", JSON.stringify(card, null, 2));
+    document.getElementById("proofStatus").textContent = `Exported selective-disclosure card for "${card.milestone.title}"`;
+  } catch (err) {
+    document.getElementById("proofStatus").textContent = `Selective export error: ${err.message}`;
+  }
+});
+
 document.getElementById("btnLoadCurrentToVerifier").addEventListener("click", () => {
   if (!state.bundle?.capsule) return;
   document.getElementById("bundleJsonInput").value = JSON.stringify(state.bundle.capsule, null, 2);
@@ -307,7 +328,7 @@ document.getElementById("btnVerifyExternalBundle").addEventListener("click", asy
   const raw = document.getElementById("bundleJsonInput").value.trim();
   const out = document.getElementById("externalBundleStatus");
   if (!raw) {
-    out.textContent = "Paste an exported capsule JSON first.";
+    out.textContent = "Paste an exported capsule JSON or selective proof card first.";
     return;
   }
   let parsed;
@@ -318,6 +339,17 @@ document.getElementById("btnVerifyExternalBundle").addEventListener("click", asy
     return;
   }
   try {
+    if (parsed && parsed.schema === "chronocapsule-proof/v1") {
+      const data = await fetchJson("/api/verify-selective-proof", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ card: parsed }),
+      });
+      out.textContent = data.valid
+        ? `SELECTIVE PROOF VERIFIED: "${data.milestoneId}" matches root ${data.computedRoot.slice(0, 16)}...`
+        : `SELECTIVE PROOF FAILED: ${data.error || "invalid inclusion proof"}`;
+      return;
+    }
     const data = await fetchJson("/api/verify-bundle", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

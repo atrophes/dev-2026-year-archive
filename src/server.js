@@ -3,7 +3,14 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildMerkleCapsule, sanitizeHttpsUrl, verifyMerkleProof, verifyProofBundle } from "./merkle_capsule.js";
+import {
+  buildMerkleCapsule,
+  exportSelectiveProof,
+  sanitizeHttpsUrl,
+  verifyMerkleProof,
+  verifyProofBundle,
+  verifySelectiveProofCard,
+} from "./merkle_capsule.js";
 import {
   buildSolanaMemoTransaction,
   fetchLatestSolanaBlockhash,
@@ -35,14 +42,25 @@ const MIME_TYPES = Object.freeze({
   ".svg": "image/svg+xml",
 });
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
+  const body = JSON.stringify(payload);
+  res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
+    ...extraHeaders,
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(body),
+  });
+  res.end(body);
+}
+
+function sendHeadJson(res, statusCode, payload) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     ...SECURITY_HEADERS,
     "Content-Type": "application/json; charset=utf-8",
     "Content-Length": Buffer.byteLength(body),
   });
-  res.end(body);
+  res.end();
 }
 
 function sendText(res, statusCode, contentType, text) {
@@ -55,26 +73,27 @@ function sendText(res, statusCode, contentType, text) {
 }
 
 class HttpRequestError extends Error {
-  constructor(statusCode, message) {
+  constructor(statusCode, message, closeConnection = false) {
     super(message);
     this.statusCode = statusCode;
+    this.closeConnection = closeConnection;
   }
 }
 
 async function readJsonBody(req) {
   const te = String(req.headers["transfer-encoding"] || "").toLowerCase();
   if (te.includes("chunked")) {
-    throw new HttpRequestError(400, "Chunked transfer-encoding is not supported");
+    throw new HttpRequestError(400, "Chunked transfer-encoding is not supported", true);
   }
   const clHeader = req.headers["content-length"];
   if (clHeader !== undefined) {
     const cl = Number(clHeader);
     if (!Number.isFinite(cl) || cl < 0) {
-      throw new HttpRequestError(400, "Invalid Content-Length header");
+      throw new HttpRequestError(400, "Invalid Content-Length header", true);
     }
     if (cl > MAX_BODY_BYTES) {
       req.pause();
-      throw new HttpRequestError(413, "Request payload exceeds 1 MiB limit");
+      throw new HttpRequestError(413, "Request payload exceeds 1 MiB limit", true);
     }
   }
 
@@ -89,7 +108,7 @@ async function readJsonBody(req) {
       if (total > MAX_BODY_BYTES) {
         settled = true;
         req.pause();
-        reject(new HttpRequestError(413, "Request payload exceeds 1 MiB limit"));
+        reject(new HttpRequestError(413, "Request payload exceeds 1 MiB limit", true));
         return;
       }
       chunks.push(chunk);
@@ -109,13 +128,13 @@ async function readJsonBody(req) {
         }
         resolve(parsed);
       } catch {
-        reject(new HttpRequestError(400, "Malformed JSON payload"));
+        reject(new HttpRequestError(400, "Malformed JSON payload", true));
       }
     });
     req.on("error", (err) => {
       if (settled) return;
       settled = true;
-      reject(new HttpRequestError(400, err.message || "Request stream error"));
+      reject(new HttpRequestError(400, err.message || "Request stream error", true));
     });
   });
 }
@@ -173,38 +192,44 @@ export function createArchiveServer({ fetchImpl = globalThis.fetch } = {}) {
 
   const server = http.createServer(async (req, res) => {
     stats.httpRequests += 1;
+    const rawReqPath = String(req.url || "/").split("?")[0];
     let reqUrl;
     try {
       reqUrl = new URL(req.url || "/", "http://127.0.0.1");
     } catch {
-      sendJson(res, 400, { error: "Malformed request URL" });
+      sendJson(res, 400, { error: "Malformed request URL" }, { Connection: "close" });
       return;
     }
     const pathname = reqUrl.pathname;
 
     try {
       if ((req.method === "GET" || req.method === "HEAD") && pathname === "/healthz") {
+        const payload = { ok: true, service: "chronocapsule-2026", version: "0.5.0" };
         if (req.method === "HEAD") {
-          const body = JSON.stringify({ ok: true, service: "chronocapsule-2026", version: "0.4.0" });
-          res.writeHead(200, {
-            ...SECURITY_HEADERS,
-            "Content-Type": "application/json; charset=utf-8",
-            "Content-Length": Buffer.byteLength(body),
-          });
-          res.end();
+          sendHeadJson(res, 200, payload);
           return;
         }
-        sendJson(res, 200, { ok: true, service: "chronocapsule-2026", version: "0.4.0" });
+        sendJson(res, 200, payload);
         return;
       }
 
-      if (req.method === "GET" && pathname === "/metrics") {
-        sendText(res, 200, "text/plain; version=0.0.4; charset=utf-8", renderPrometheusMetrics(stats));
+      if ((req.method === "GET" || req.method === "HEAD") && pathname === "/metrics") {
+        const metricsBody = renderPrometheusMetrics(stats);
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          "Content-Type": "text/plain; version=0.0.4; charset=utf-8",
+          "Content-Length": Buffer.byteLength(metricsBody),
+        });
+        res.end(req.method === "HEAD" ? undefined : metricsBody);
         return;
       }
 
-      if (req.method === "GET" && pathname === "/api/sample") {
+      if ((req.method === "GET" || req.method === "HEAD") && pathname === "/api/sample") {
         const bundle = await buildFullBundle({ milestones: SAMPLE_2026_MILESTONES, owner: "dustin" });
+        if (req.method === "HEAD") {
+          sendHeadJson(res, 200, bundle);
+          return;
+        }
         sendJson(res, 200, bundle);
         return;
       }
@@ -229,6 +254,26 @@ export function createArchiveServer({ fetchImpl = globalThis.fetch } = {}) {
         const bundleTarget = body.capsule && typeof body.capsule === "object" ? body.capsule : body;
         const result = verifyProofBundle(bundleTarget);
         stats.bundlesVerified += 1;
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/selective-proof") {
+        const body = await readJsonBody(req);
+        const rawMilestones =
+          Array.isArray(body.milestones) && body.milestones.length > 0 ? body.milestones : SAMPLE_2026_MILESTONES;
+        const owner = typeof body.owner === "string" ? body.owner : "dustin";
+        const capsule = buildMerkleCapsule(rawMilestones, owner);
+        const card = exportSelectiveProof(capsule, body.milestoneId || capsule.milestones[0]?.id);
+        sendJson(res, 200, card);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/verify-selective-proof") {
+        const body = await readJsonBody(req);
+        const cardTarget = body.card && typeof body.card === "object" ? body.card : body;
+        const result = verifySelectiveProofCard(cardTarget, body.expectedMerkleRoot);
+        stats.proofsVerified += 1;
         sendJson(res, 200, result);
         return;
       }
@@ -337,7 +382,22 @@ export function createArchiveServer({ fetchImpl = globalThis.fetch } = {}) {
       }
 
       if (req.method === "GET" || req.method === "HEAD") {
-        const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+        if (rawReqPath.includes("\\") || pathname.includes("\\") || /%00|%2e%2e/i.test(rawReqPath) || /%00|%2e%2e/i.test(pathname)) {
+          sendJson(res, 403, { error: "Forbidden path" });
+          return;
+        }
+        let decodedPath;
+        try {
+          decodedPath = decodeURIComponent(rawReqPath);
+        } catch {
+          sendJson(res, 400, { error: "Malformed percent-encoding in path" }, { Connection: "close" });
+          return;
+        }
+        if (decodedPath.includes("\0") || decodedPath.includes("\\")) {
+          sendJson(res, 403, { error: "Forbidden path" });
+          return;
+        }
+        const rel = decodedPath === "/" ? "index.html" : decodedPath.replace(/^\/+/, "");
         const resolved = path.resolve(PUBLIC_DIR, rel);
         const publicRoot = fs.realpathSync(PUBLIC_DIR);
         if (!resolved.startsWith(PUBLIC_DIR + path.sep) && resolved !== path.join(PUBLIC_DIR, "index.html")) {
@@ -365,7 +425,8 @@ export function createArchiveServer({ fetchImpl = globalThis.fetch } = {}) {
       sendJson(res, 404, { error: "Not found" });
     } catch (err) {
       const status = err instanceof HttpRequestError ? err.statusCode : 400;
-      sendJson(res, status, { error: err?.message || "Bad request" });
+      const extraHeaders = err instanceof HttpRequestError && err.closeConnection ? { Connection: "close" } : {};
+      sendJson(res, status, { error: err?.message || "Bad request" }, extraHeaders);
     }
   });
 
