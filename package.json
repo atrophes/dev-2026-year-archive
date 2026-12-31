@@ -1,6 +1,6 @@
 {
   "name": "dev-2026-year-archive",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "ChronoCapsule 2026: Local-first 2026 engineering time capsule with RFC-8785 SHA-256 Merkle proofs, Solana SPL Memo v2 anchoring, and Gemini 2.5 Flash synthesis.",
   "type": "module",
   "license": "MIT",

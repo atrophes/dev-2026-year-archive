@@ -16,6 +16,42 @@ export function sanitizeText(value, maxLen = 280) {
   return value.replace(CONTROL_RE, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
 }
 
+function isDisallowedHost(hostname) {
+  const host = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) {
+    return true;
+  }
+  if (host === "::1" || host === "0.0.0.0") return true;
+  if (/^127\./.test(host) || /^10\./.test(host) || /^169\.254\./.test(host) || /^192\.168\./.test(host)) {
+    return true;
+  }
+  const m172 = /^172\.(\d{1,3})\./.exec(host);
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) {
+    return true;
+  }
+  return false;
+}
+
+export function sanitizeHttpsUrl(value, maxLen = 200) {
+  const raw = sanitizeText(value || "", maxLen);
+  if (!raw) return "";
+  try {
+    const parsedUrl = new URL(raw);
+    if (
+      parsedUrl.protocol === "https:" &&
+      !parsedUrl.username &&
+      !parsedUrl.password &&
+      parsedUrl.hostname &&
+      !isDisallowedHost(parsedUrl.hostname)
+    ) {
+      return parsedUrl.toString();
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
 /**
  * Deterministic canonical JSON serialization with sorted object keys.
  * Ensures identical hashes across runtimes and insertion orders.
@@ -85,21 +121,11 @@ export function normalizeMilestone(raw, index = 0) {
     ? Math.max(1, Math.min(10, Math.round(Number(raw.impact))))
     : 5;
 
-  const repoUrl = sanitizeText(raw.repoUrl || "", 200);
-  let safeRepoUrl = "";
-  if (repoUrl) {
-    try {
-      const parsedUrl = new URL(repoUrl);
-      if (parsedUrl.protocol === "https:" && !parsedUrl.username && !parsedUrl.password && parsedUrl.hostname) {
-        safeRepoUrl = parsedUrl.toString();
-      }
-    } catch {
-      safeRepoUrl = "";
-    }
-  }
+  const safeRepoUrl = sanitizeHttpsUrl(raw.repoUrl || "", 200);
+  const id = sanitizeText(raw.id || "", 64) || `m-${dateStr}-${index + 1}`;
 
   return {
-    id: sanitizeText(raw.id || `m-${dateStr}-${index + 1}`, 64),
+    id,
     date: dateStr,
     title,
     category,
@@ -289,8 +315,11 @@ export function verifyMerkleProof(milestone, siblings, expectedRoot) {
  * from its milestones and validating every inclusion proof against the sealed root.
  */
 export function verifyProofBundle(bundle) {
-  if (!bundle || typeof bundle !== "object") {
+  if (!bundle || typeof bundle !== "object" || Array.isArray(bundle)) {
     return { valid: false, error: "Bundle must be a JSON object", verifiedCount: 0, failedIds: [] };
+  }
+  if (bundle.schema !== undefined && bundle.schema !== "chronocapsule-2026/v1") {
+    return { valid: false, error: `Unsupported bundle schema "${bundle.schema}"`, verifiedCount: 0, failedIds: [] };
   }
   const expectedRoot = typeof bundle.merkleRoot === "string" ? bundle.merkleRoot : "";
   if (!/^[0-9a-f]{64}$/.test(expectedRoot)) {

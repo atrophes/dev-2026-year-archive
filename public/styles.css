@@ -263,6 +263,16 @@ input, select, textarea {
 .milestone-meta { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .milestone-title { font-size: 14px; font-weight: 600; color: #f8fafc; }
 .milestone-desc { font-size: 12px; color: var(--muted); margin-top: 3px; }
+.milestone-foot { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.tag-chip, .repo-chip {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #16233b;
+  color: #93c5fd;
+  border: 1px solid var(--border);
+}
+.repo-chip { color: var(--accent-2); border-color: rgba(52, 211, 153, 0.35); }
 
 .form-grid {
   display: grid;
@@ -270,7 +280,7 @@ input, select, textarea {
   gap: 8px;
   margin-bottom: 14px;
 }
-.form-grid textarea, .form-grid button { grid-column: 1 / -1; }
+#mRepoUrl, .form-grid textarea, .form-grid button { grid-column: 1 / -1; }
 
 .proof-box {
   border-top: 1px solid var(--border);

@@ -439,7 +439,7 @@ test("8. v0.3.0 duplicate IDs, credentialed repoUrl guard, bundle count tamperin
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
   try {
     const health = await (await fetch(`${baseUrl}/healthz`)).json();
-    assert.equal(health.version, "0.3.0");
+    assert.equal(health.version, "0.4.0");
 
     const badTxRes = await fetch(`${baseUrl}/api/solana/inspect`, {
       method: "POST",
@@ -447,6 +447,102 @@ test("8. v0.3.0 duplicate IDs, credentialed repoUrl guard, bundle count tamperin
       body: JSON.stringify({ unsignedTxBase64: withTrailing }),
     });
     assert.equal(badTxRes.status, 400);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("9. v0.4.0 multi-instruction Solana tx (ComputeBudget + Memo), CPI logs, SSRF/schema guards, and HEAD", async () => {
+  const cap = buildMerkleCapsule([
+    { id: "   ", date: "2026-06-01", title: "Blank ID fallback", repoUrl: "https://127.0.0.1:8080/internal" },
+    { id: "ok-2", date: "2026-06-02", title: "Public repo", repoUrl: "https://github.com/atrophes/dev-2026-year-archive" },
+  ]);
+  assert.equal(cap.milestones[0].id, "m-2026-06-01-1");
+  assert.equal(cap.milestones[0].repoUrl, "");
+  assert.equal(cap.milestones[1].repoUrl, "https://github.com/atrophes/dev-2026-year-archive");
+
+  const badSchema = verifyProofBundle({ ...cap, schema: "evil/v9" });
+  assert.equal(badSchema.valid, false);
+  assert.match(badSchema.error, /Unsupported bundle schema/);
+
+  // Build a multi-instruction Solana Legacy tx: [ComputeBudget, MemoSq4g...]
+  const payer = decodeBase58(SOLANA_SYSTEM_PROGRAM_ID);
+  const computeBudget = decodeBase58("ComputeBudget111111111111111111111111111111");
+  const memoProg = decodeBase58(SOLANA_MEMO_V2_PROGRAM_ID);
+  const blockhash = new Uint8Array(32).fill(9);
+  const memoText = formatChronoMemo({
+    year: 2026,
+    merkleRoot: cap.merkleRoot,
+    milestoneCount: cap.milestoneCount,
+    owner: "dustin",
+  });
+  const memoBytes = new TextEncoder().encode(memoText);
+  const cbData = Uint8Array.from([2, 0x40, 0x42, 0x0f, 0]);
+  const msg = Buffer.concat([
+    Buffer.from([1, 0, 2]), // header: 1 signer, 0 ro signed, 2 ro unsigned
+    Buffer.from([3]), // 3 accounts
+    Buffer.from(payer),
+    Buffer.from(computeBudget),
+    Buffer.from(memoProg),
+    Buffer.from(blockhash),
+    Buffer.from([2]), // 2 instructions
+    Buffer.from([1, 0, cbData.length]), // ix0: ComputeBudget
+    Buffer.from(cbData),
+    Buffer.from([2, 1, 0, memoBytes.length]), // ix1: Memo v2
+    Buffer.from(memoBytes),
+  ]);
+  const multiTx = Buffer.concat([Buffer.from([1]), Buffer.alloc(64, 0), msg]);
+  const inspectedMulti = inspectSolanaMemoTransaction(multiTx.toString("base64"));
+  assert.equal(inspectedMulti.valid, true);
+  assert.equal(inspectedMulti.instructionCount, 2);
+  assert.equal(inspectedMulti.memoInstructionIndex, 1);
+  assert.equal(inspectedMulti.programId, SOLANA_MEMO_V2_PROGRAM_ID);
+  assert.equal(inspectedMulti.parsedMemo.merkleRoot, cap.merkleRoot);
+
+  const multiTrailing = Buffer.concat([multiTx, Buffer.from([0x01])]).toString("base64");
+  assert.throws(() => inspectSolanaMemoTransaction(multiTrailing), /trailing bytes/);
+
+  // CPI innerInstructions verification
+  const fakeSig = encodeBase58(new Uint8Array(64).fill(5));
+  const cpiVerify = await verifySolanaMemoSignature({
+    signature: fakeSig,
+    expectedMerkleRoot: cap.merkleRoot,
+    network: "devnet",
+    fetchImpl: async () =>
+      new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            slot: 99,
+            meta: {
+              err: null,
+              logMessages: [],
+              innerInstructions: [{ instructions: [{ program: "spl-memo", parsed: memoText }] }],
+            },
+            transaction: { message: { instructions: [] } },
+          },
+        }),
+        { status: 200 }
+      ),
+  });
+  assert.equal(cpiVerify.verified, true);
+  assert.equal(cpiVerify.parsedMemo.merkleRoot, cap.merkleRoot);
+
+  const server = createArchiveServer({ fetchImpl: async () => new Response("down", { status: 503 }) });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const headRes = await fetch(`${baseUrl}/`, { method: "HEAD" });
+    assert.equal(headRes.status, 200);
+    assert.equal(headRes.headers.get("x-frame-options"), "DENY");
+
+    const badMdRepo = await fetch(`${baseUrl}/api/export/markdown`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ owner: "dustin", repoUrl: "javascript:alert(1)" }),
+    });
+    assert.equal(badMdRepo.status, 400);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

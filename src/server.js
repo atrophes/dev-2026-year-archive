@@ -3,7 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildMerkleCapsule, verifyMerkleProof, verifyProofBundle } from "./merkle_capsule.js";
+import { buildMerkleCapsule, sanitizeHttpsUrl, verifyMerkleProof, verifyProofBundle } from "./merkle_capsule.js";
 import {
   buildSolanaMemoTransaction,
   fetchLatestSolanaBlockhash,
@@ -183,8 +183,18 @@ export function createArchiveServer({ fetchImpl = globalThis.fetch } = {}) {
     const pathname = reqUrl.pathname;
 
     try {
-      if (req.method === "GET" && pathname === "/healthz") {
-        sendJson(res, 200, { ok: true, service: "chronocapsule-2026", version: "0.3.0" });
+      if ((req.method === "GET" || req.method === "HEAD") && pathname === "/healthz") {
+        if (req.method === "HEAD") {
+          const body = JSON.stringify({ ok: true, service: "chronocapsule-2026", version: "0.4.0" });
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            "Content-Type": "application/json; charset=utf-8",
+            "Content-Length": Buffer.byteLength(body),
+          });
+          res.end();
+          return;
+        }
+        sendJson(res, 200, { ok: true, service: "chronocapsule-2026", version: "0.4.0" });
         return;
       }
 
@@ -304,32 +314,50 @@ export function createArchiveServer({ fetchImpl = globalThis.fetch } = {}) {
 
       if (req.method === "POST" && pathname === "/api/export/markdown") {
         const body = await readJsonBody(req);
+        let safeRepoUrl;
+        if (body.repoUrl !== undefined) {
+          if (typeof body.repoUrl !== "string") {
+            throw new HttpRequestError(400, "repoUrl must be a string");
+          }
+          if (body.repoUrl.trim()) {
+            safeRepoUrl = sanitizeHttpsUrl(body.repoUrl, 240);
+            if (!safeRepoUrl) {
+              throw new HttpRequestError(400, "repoUrl must be a public https:// URL without credentials");
+            }
+          }
+        }
         const bundle = await buildFullBundle(body);
         const mode = body.mode === "goals2027" ? "goals2027" : "archive";
         const md = renderDevToMarkdown(bundle.capsule, bundle.synthesis, bundle.anchor, {
-          repoUrl: typeof body.repoUrl === "string" && body.repoUrl.trim() ? body.repoUrl.trim() : undefined,
+          repoUrl: safeRepoUrl,
           mode,
         });
         sendText(res, 200, "text/markdown; charset=utf-8", md);
         return;
       }
 
-      if (req.method === "GET") {
+      if (req.method === "GET" || req.method === "HEAD") {
         const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
         const resolved = path.resolve(PUBLIC_DIR, rel);
+        const publicRoot = fs.realpathSync(PUBLIC_DIR);
         if (!resolved.startsWith(PUBLIC_DIR + path.sep) && resolved !== path.join(PUBLIC_DIR, "index.html")) {
           sendJson(res, 403, { error: "Forbidden path" });
           return;
         }
         if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-          const ext = path.extname(resolved);
-          const content = fs.readFileSync(resolved);
+          const realTarget = fs.realpathSync(resolved);
+          if (!realTarget.startsWith(publicRoot + path.sep)) {
+            sendJson(res, 403, { error: "Forbidden symlink path" });
+            return;
+          }
+          const ext = path.extname(realTarget);
+          const content = fs.readFileSync(realTarget);
           res.writeHead(200, {
             ...SECURITY_HEADERS,
             "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
             "Content-Length": content.length,
           });
-          res.end(content);
+          res.end(req.method === "HEAD" ? undefined : content);
           return;
         }
       }

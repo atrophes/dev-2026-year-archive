@@ -164,6 +164,16 @@ function renderTimeline() {
     if (m.summary) {
       btn.appendChild(el("div", "milestone-desc", m.summary));
     }
+    if ((m.tags && m.tags.length > 0) || m.repoUrl) {
+      const foot = el("div", "milestone-foot");
+      for (const tag of m.tags || []) {
+        foot.appendChild(el("span", "tag-chip", `#${tag}`));
+      }
+      if (m.repoUrl) {
+        foot.appendChild(el("span", "repo-chip", "repo linked"));
+      }
+      btn.appendChild(foot);
+    }
     btn.addEventListener("click", () => inspectProof(m));
 
     const delBtn = el("button", "btn-del", "×");
@@ -323,82 +333,89 @@ document.getElementById("btnVerifyExternalBundle").addEventListener("click", asy
 
 document.getElementById("btnImportGithub").addEventListener("click", async () => {
   const username = document.getElementById("ownerInput").value.trim();
-  const res = await fetch("/api/github/import", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    document.getElementById("solanaVerifyResult").textContent = data.error || "GitHub import error";
-    return;
-  }
-  if (data.capsule) {
-    state.selectedMilestoneId = null;
-    renderBundle(data);
-  } else {
-    document.getElementById("solanaVerifyResult").textContent = data.warning || "No public events found";
+  const statusEl = document.getElementById("solanaVerifyResult");
+  try {
+    const data = await fetchJson("/api/github/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username }),
+    });
+    if (data.capsule) {
+      state.selectedMilestoneId = null;
+      renderBundle(data);
+    } else {
+      statusEl.textContent = data.warning || "No public events found";
+    }
+  } catch (err) {
+    statusEl.textContent = `GitHub import error: ${err.message}`;
   }
 });
 
 document.getElementById("btnPrepareSolana").addEventListener("click", async () => {
   const network = document.getElementById("solanaNetwork").value;
-  const res = await fetch("/api/solana/prepare", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      owner: state.bundle.capsule.owner,
-      milestones: state.bundle.capsule.milestones,
-      network,
-    }),
-  });
-  const data = await res.json();
-  if (res.ok) {
+  const statusEl = document.getElementById("solanaVerifyResult");
+  try {
+    const data = await fetchJson("/api/solana/prepare", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        owner: state.bundle.capsule.owner,
+        milestones: state.bundle.capsule.milestones,
+        network,
+      }),
+    });
     document.getElementById("solanaMemoText").textContent = data.transaction.memoText;
     document.getElementById("solanaTxPreview").textContent = data.transaction.unsignedTxBase64;
-    document.getElementById("solanaVerifyResult").textContent = data.liveBlockhash
+    statusEl.textContent = data.liveBlockhash
       ? `Prepared against live ${network} slot ${data.slot}`
       : data.rpcWarning || "Prepared unsigned Memo v2 transaction";
+  } catch (err) {
+    statusEl.textContent = `Prepare failed: ${err.message}`;
   }
 });
 
 document.getElementById("btnInspectSolana").addEventListener("click", async () => {
   const unsignedTxBase64 = document.getElementById("solanaTxPreview").textContent.trim();
-  const res = await fetch("/api/solana/inspect", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ unsignedTxBase64 }),
-  });
-  const data = await res.json();
-  const parsed = data.parsedMemo
-    ? ` · Root ${data.parsedMemo.merkleRoot.slice(0, 12)}... (${data.parsedMemo.milestoneCount} milestones, owner=${data.parsedMemo.owner})`
-    : "";
-  document.getElementById("solanaVerifyResult").textContent = res.ok
-    ? `Decoded ${data.totalTxBytes}B Legacy Tx · Program ${data.programId} · FeePayer ${data.feePayer.slice(0, 10)}...${parsed}`
-    : data.error || "Failed to inspect tx";
+  const statusEl = document.getElementById("solanaVerifyResult");
+  try {
+    const data = await fetchJson("/api/solana/inspect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ unsignedTxBase64 }),
+    });
+    const parsed = data.parsedMemo
+      ? ` · Root ${data.parsedMemo.merkleRoot.slice(0, 12)}... (${data.parsedMemo.milestoneCount} milestones, owner=${data.parsedMemo.owner})`
+      : "";
+    statusEl.textContent = `Decoded ${data.totalTxBytes}B Legacy Tx (${data.instructionCount} ix, memo#${data.memoInstructionIndex}) · Program ${data.programId} · FeePayer ${data.feePayer.slice(0, 10)}...${parsed}`;
+  } catch (err) {
+    statusEl.textContent = err.message || "Failed to inspect tx";
+  }
 });
 
 document.getElementById("btnVerifySolana").addEventListener("click", async () => {
   const signature = document.getElementById("solanaSigInput").value.trim();
   const network = document.getElementById("solanaNetwork").value;
-  const res = await fetch("/api/solana/verify", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      signature,
-      merkleRoot: state.bundle.capsule.merkleRoot,
-      network,
-    }),
-  });
-  const data = await res.json();
-  document.getElementById("solanaVerifyResult").textContent = res.ok
-    ? `${data.verified ? "VERIFIED" : "UNVERIFIED"} (${data.reason})`
-    : data.error;
+  const statusEl = document.getElementById("solanaVerifyResult");
+  try {
+    const data = await fetchJson("/api/solana/verify", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        signature,
+        merkleRoot: state.bundle.capsule.merkleRoot,
+        network,
+      }),
+    });
+    statusEl.textContent = `${data.verified ? "VERIFIED" : "UNVERIFIED"} (${data.reason})`;
+  } catch (err) {
+    statusEl.textContent = `Verify error: ${err.message}`;
+  }
 });
 
 document.getElementById("addMilestoneForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const tagsRaw = document.getElementById("mTags").value;
+  const repoRaw = document.getElementById("mRepoUrl")?.value?.trim() || "";
   const newItem = {
     id: `m-${Date.now()}`,
     date: document.getElementById("mDate").value,
@@ -406,27 +423,28 @@ document.getElementById("addMilestoneForm").addEventListener("submit", async (e)
     title: document.getElementById("mTitle").value,
     impact: Number(document.getElementById("mImpact").value),
     tags: tagsRaw.split(",").map((x) => x.trim()).filter(Boolean),
+    repoUrl: repoRaw,
     summary: document.getElementById("mSummary").value,
   };
   const updated = [...state.bundle.capsule.milestones, newItem];
   state.selectedMilestoneId = newItem.id;
-  const res = await fetch("/api/capsule", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      owner: document.getElementById("ownerInput").value,
-      milestones: updated,
-      geminiApiKey: document.getElementById("geminiKeyInput").value,
-    }),
-  });
-  const data = await res.json();
-  if (!res.ok) {
-    document.getElementById("bundleVerifyStatus").textContent = data.error || "Failed to add milestone";
-    return;
+  try {
+    const data = await fetchJson("/api/capsule", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        owner: document.getElementById("ownerInput").value,
+        milestones: updated,
+        geminiApiKey: document.getElementById("geminiKeyInput").value,
+      }),
+    });
+    renderBundle(data);
+    document.getElementById("mTitle").value = "";
+    document.getElementById("mSummary").value = "";
+    if (document.getElementById("mRepoUrl")) document.getElementById("mRepoUrl").value = "";
+  } catch (err) {
+    document.getElementById("bundleVerifyStatus").textContent = `Add failed: ${err.message}`;
   }
-  renderBundle(data);
-  document.getElementById("mTitle").value = "";
-  document.getElementById("mSummary").value = "";
 });
 
 document.getElementById("btnExportHtml").addEventListener("click", async () => {
@@ -497,6 +515,9 @@ document.getElementById("btnCopyPreview").addEventListener("click", async () => 
 });
 
 (async () => {
-  const res = await fetch("/api/sample");
-  renderBundle(await res.json());
+  try {
+    renderBundle(await fetchJson("/api/sample"));
+  } catch (err) {
+    document.getElementById("bundleVerifyStatus").textContent = `Bootstrap failed: ${err.message}`;
+  }
 })();

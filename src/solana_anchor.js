@@ -212,8 +212,14 @@ function decodeCompactU16(bytes, offset) {
     if (pos >= bytes.length) throw new Error("Unexpected EOF in compact-u16");
     const b = bytes[pos];
     pos += 1;
+    if (i === 2 && (b & 0x80) !== 0) {
+      throw new Error("Invalid compact-u16 encoding");
+    }
     value |= (b & 0x7f) << shift;
     if ((b & 0x80) === 0) {
+      if (value > 0xffff) {
+        throw new Error("Compact-u16 value exceeds 65535");
+      }
       return { value, nextOffset: pos };
     }
     shift += 7;
@@ -222,7 +228,8 @@ function decodeCompactU16(bytes, offset) {
 }
 
 /**
- * Decodes and verifies a Base64-encoded Legacy Solana Memo v2 transaction envelope.
+ * Decodes and verifies a Base64-encoded Legacy Solana Memo v2 transaction envelope,
+ * supporting multi-instruction transactions (e.g. ComputeBudget + SPL Memo v2).
  */
 export function inspectSolanaMemoTransaction(txBase64) {
   if (typeof txBase64 !== "string" || !txBase64.trim()) {
@@ -248,6 +255,9 @@ export function inspectSolanaMemoTransaction(txBase64) {
   const numRequiredSignatures = msg[0];
   const numReadonlySigned = msg[1];
   const numReadonlyUnsigned = msg[2];
+  if (sigCountInfo.value !== numRequiredSignatures) {
+    throw new Error("Signature count does not match numRequiredSignatures header");
+  }
 
   const acctCountInfo = decodeCompactU16(msg, 3);
   let cursor = acctCountInfo.nextOffset;
@@ -266,45 +276,80 @@ export function inspectSolanaMemoTransaction(txBase64) {
   if (ixCountInfo.value < 1 || cursor >= msg.length) {
     throw new Error("Transaction contains no instructions");
   }
-  const programIdIndex = msg[cursor];
-  cursor += 1;
-  if (programIdIndex >= accounts.length) {
-    throw new Error("Solana instruction programIdIndex out of bounds");
+
+  const instructions = [];
+  for (let ixIdx = 0; ixIdx < ixCountInfo.value; ixIdx += 1) {
+    if (cursor >= msg.length) {
+      throw new Error("Truncated Solana instruction header");
+    }
+    const programIdIndex = msg[cursor];
+    cursor += 1;
+    if (programIdIndex >= accounts.length) {
+      throw new Error("Solana instruction programIdIndex out of bounds");
+    }
+    const ixAcctInfo = decodeCompactU16(msg, cursor);
+    if (ixAcctInfo.nextOffset + ixAcctInfo.value > msg.length) {
+      throw new Error("Truncated Solana instruction account indices");
+    }
+    const accountIndices = [];
+    for (let k = 0; k < ixAcctInfo.value; k += 1) {
+      const acctIdx = msg[ixAcctInfo.nextOffset + k];
+      if (acctIdx >= accounts.length) {
+        throw new Error("Solana instruction account index out of bounds");
+      }
+      accountIndices.push(acctIdx);
+    }
+    cursor = ixAcctInfo.nextOffset + ixAcctInfo.value;
+    const ixDataInfo = decodeCompactU16(msg, cursor);
+    cursor = ixDataInfo.nextOffset;
+    if (cursor + ixDataInfo.value > msg.length) {
+      throw new Error("Truncated Solana instruction data");
+    }
+    const dataBytes = msg.subarray(cursor, cursor + ixDataInfo.value);
+    cursor += ixDataInfo.value;
+    instructions.push({
+      index: ixIdx,
+      programId: accounts[programIdIndex] || "",
+      accountIndices,
+      dataBytes,
+    });
   }
-  const ixAcctInfo = decodeCompactU16(msg, cursor);
-  if (ixAcctInfo.nextOffset + ixAcctInfo.value > msg.length) {
-    throw new Error("Truncated Solana instruction account indices");
-  }
-  cursor = ixAcctInfo.nextOffset + ixAcctInfo.value;
-  const ixDataInfo = decodeCompactU16(msg, cursor);
-  cursor = ixDataInfo.nextOffset;
-  if (cursor + ixDataInfo.value > msg.length) {
-    throw new Error("Truncated Solana instruction data");
-  }
-  if (ixCountInfo.value === 1 && cursor + ixDataInfo.value !== msg.length) {
+
+  if (cursor !== msg.length) {
     throw new Error("Unexpected trailing bytes in Solana transaction");
   }
-  const memoBytes = msg.subarray(cursor, cursor + ixDataInfo.value);
-  const programId = accounts[programIdIndex] || "";
-  const memoText = new TextDecoder("utf-8", { fatal: true }).decode(memoBytes);
+
+  const memoIx = instructions.find((ix) => ix.programId === SOLANA_MEMO_V2_PROGRAM_ID) || instructions[0];
+  const memoText = new TextDecoder("utf-8", { fatal: true }).decode(memoIx.dataBytes);
   const parsedMemo = parseChronoMemo(memoText);
   const signedCount = sigCountInfo.value;
   const isUnsignedPlaceholder =
     signedCount >= 1 && raw.subarray(sigCountInfo.nextOffset, sigCountInfo.nextOffset + 64).every((b) => b === 0);
 
   return {
-    valid: programId === SOLANA_MEMO_V2_PROGRAM_ID && Boolean(parsedMemo),
+    valid: memoIx.programId === SOLANA_MEMO_V2_PROGRAM_ID && Boolean(parsedMemo),
     numSignatures: signedCount,
     isUnsignedPlaceholder,
     header: { numRequiredSignatures, numReadonlySigned, numReadonlyUnsigned },
     feePayer: accounts[0] || "",
-    programId,
+    programId: memoIx.programId,
+    instructionCount: instructions.length,
+    memoInstructionIndex: memoIx.index,
+    instructionPrograms: instructions.map((ix) => ix.programId),
     recentBlockhash,
     memoText,
     parsedMemo,
-    memoByteLength: memoBytes.length,
+    memoByteLength: memoIx.dataBytes.length,
     totalTxBytes: raw.length,
   };
+}
+
+function collectInstructionMemos(instructions, out) {
+  for (const ix of instructions) {
+    if (ix?.program === "spl-memo" && typeof ix.parsed === "string") {
+      out.push(ix.parsed);
+    }
+  }
 }
 
 export async function verifySolanaMemoSignature({
@@ -355,17 +400,21 @@ export async function verifySolanaMemoSignature({
   const memoTexts = [];
   const logs = Array.isArray(tx.meta?.logMessages) ? tx.meta.logMessages : [];
   for (const log of logs) {
-    const m = /Program log: Memo \(len \d+\): "([^"]+)"/.exec(log);
-    if (m) memoTexts.push(m[1]);
-  }
-  const instructions = tx.transaction?.message?.instructions || [];
-  for (const ix of instructions) {
-    if (ix?.program === "spl-memo" && typeof ix.parsed === "string") {
-      memoTexts.push(ix.parsed);
+    const m = /Program log: Memo \(len \d+\): "((?:[^"\\]|\\.)+)"/.exec(log);
+    if (m) {
+      memoTexts.push(m[1].replace(/\\"/g, '"').replace(/\\\\/g, "\\"));
     }
   }
+  collectInstructionMemos(tx.transaction?.message?.instructions || [], memoTexts);
+  for (const inner of tx.meta?.innerInstructions || []) {
+    collectInstructionMemos(inner?.instructions || [], memoTexts);
+  }
 
-  const matchedMemo = memoTexts.find((txt) => txt.includes(expectedMerkleRoot));
+  const uniqueMemos = [...new Set(memoTexts)];
+  const matchedMemo = uniqueMemos.find((txt) => {
+    const parsed = parseChronoMemo(txt);
+    return parsed ? parsed.merkleRoot === expectedMerkleRoot : txt.includes(expectedMerkleRoot);
+  });
   const explorerUrl = `https://explorer.solana.com/tx/${encodeURIComponent(signature)}${
     network === "devnet" ? "?cluster=devnet" : ""
   }`;
@@ -377,6 +426,8 @@ export async function verifySolanaMemoSignature({
     explorerUrl,
     slot: tx.slot ?? null,
     blockTime: tx.blockTime ?? null,
-    memoTexts,
+    matchedMemo: matchedMemo || null,
+    parsedMemo: matchedMemo ? parseChronoMemo(matchedMemo) : null,
+    memoTexts: uniqueMemos,
   };
 }
