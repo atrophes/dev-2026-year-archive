@@ -92,7 +92,8 @@ async function readJsonBody(req) {
       throw new HttpRequestError(400, "Invalid Content-Length header", true);
     }
     if (cl > MAX_BODY_BYTES) {
-      req.pause();
+      // Drain the rejected body so Node can flush the 413 before closing.
+      req.resume();
       throw new HttpRequestError(413, "Request payload exceeds 1 MiB limit", true);
     }
   }

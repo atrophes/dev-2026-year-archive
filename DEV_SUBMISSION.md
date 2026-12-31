@@ -12,7 +12,10 @@ tags: devchallenge, newyearchallenge, solana, gemini
 Instead of handing personal activity logs to a third-party SaaS wrapper, ChronoCapsule runs locally on `127.0.0.1` and exports a self-contained static HTML time capsule (with inline SVG activity charts), a verifiable JSON Merkle proof bundle, and a ready-to-publish DEV.to post.
 
 ## Demo
-- Attach `assets/desktop-studio.png` and `assets/mobile-studio.png` directly to your DEV.to post image uploader (screenshots generated locally via headless Chromium from the live studio).
+![ChronoCapsule 2026 Desktop Studio](https://raw.githubusercontent.com/atrophes/dev-2026-year-archive/main/assets/desktop-studio.png)
+
+![ChronoCapsule 2026 Mobile Studio](https://raw.githubusercontent.com/atrophes/dev-2026-year-archive/main/assets/mobile-studio.png)
+
 - Interactive local run: `npm start` -> `http://127.0.0.1:8788`
 
 ## Code

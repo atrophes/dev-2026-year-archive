@@ -725,3 +725,37 @@ test("10. v0.5.0 IPv4/IPv6 SSRF guards, selective-disclosure cards, multi-memo p
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test("11. Oversized declared request bodies return 413 without hanging", async () => {
+  const server = createArchiveServer();
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+
+  try {
+    const status = await new Promise((resolve, reject) => {
+      const req = http.request(
+        {
+          host: "127.0.0.1",
+          port,
+          path: "/api/capsule",
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": 1024 * 1024 + 1,
+          },
+        },
+        (res) => {
+          res.resume();
+          res.once("end", () => resolve(res.statusCode));
+        }
+      );
+      req.once("error", (err) => {
+        if (err.code !== "EPIPE" && err.code !== "ECONNRESET") reject(err);
+      });
+      req.end("{}");
+    });
+    assert.equal(status, 413);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
