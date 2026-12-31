@@ -145,6 +145,21 @@ h3 { margin: 0 0 6px; font-size: 14px; color: #cbd5e1; }
 .quarter-pill strong { color: var(--accent-2); }
 
 .btn-sm { padding: 4px 10px; font-size: 12px; margin-left: auto; }
+.btn-sm-inline { padding: 5px 10px; font-size: 12px; }
+.milestone-row { display: flex; align-items: stretch; gap: 6px; }
+.milestone-row .milestone-item { flex: 1 1 auto; min-width: 0; }
+.btn-del {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: #0b1222;
+  color: var(--muted);
+  border-radius: 8px;
+  padding: 0 10px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.btn-del:hover { border-color: #f87171; color: #fca5a5; }
+.proof-box textarea { width: 100%; margin: 6px 0 8px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 
 .mono-label { font-size: 12px; color: var(--muted); }
 .mono-code, .mono-block {

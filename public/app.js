@@ -4,7 +4,17 @@ const state = {
   bundle: null,
   activeCategory: "all",
   selectedMilestoneId: null,
+  lastExportFilename: "chronocapsule-2026-post.md",
 };
+
+async function fetchJson(url, options) {
+  const res = await fetch(url, options);
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
 
 function el(tag, className, textContent) {
   const node = document.createElement(tag);
@@ -82,29 +92,58 @@ async function inspectProof(milestone) {
   state.selectedMilestoneId = milestone.id;
   renderTimeline();
   const proof = state.bundle.capsule.proofs.find((p) => p.milestoneId === milestone.id);
-  const res = await fetch("/api/verify-proof", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      milestone,
-      siblings: proof?.siblings || [],
-      merkleRoot: state.bundle.capsule.merkleRoot,
-    }),
-  });
-  const verified = await res.json();
-  document.getElementById("proofStatus").textContent = verified.valid
-    ? `VERIFIED inclusion proof for "${milestone.title}"`
-    : "Proof verification failed";
-  document.getElementById("proofDetails").textContent = JSON.stringify(
-    {
-      leafHash: verified.leafHash,
-      siblingCount: proof?.siblings?.length || 0,
-      computedRoot: verified.computedRoot,
-      valid: verified.valid,
-    },
-    null,
-    2
-  );
+  try {
+    const verified = await fetchJson("/api/verify-proof", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        milestone,
+        siblings: proof?.siblings || [],
+        merkleRoot: state.bundle.capsule.merkleRoot,
+      }),
+    });
+    document.getElementById("proofStatus").textContent = verified.valid
+      ? `VERIFIED inclusion proof for "${milestone.title}"`
+      : "Proof verification failed";
+    document.getElementById("proofDetails").textContent = JSON.stringify(
+      {
+        leafHash: verified.leafHash,
+        siblingCount: proof?.siblings?.length || 0,
+        computedRoot: verified.computedRoot,
+        valid: verified.valid,
+      },
+      null,
+      2
+    );
+  } catch (err) {
+    document.getElementById("proofStatus").textContent = `Proof check error: ${err.message}`;
+  }
+}
+
+async function removeMilestone(milestoneId) {
+  const current = state.bundle?.capsule?.milestones || [];
+  if (current.length <= 1) {
+    document.getElementById("bundleVerifyStatus").textContent = "Cannot remove the last remaining milestone.";
+    return;
+  }
+  const remaining = current.filter((m) => m.id !== milestoneId);
+  if (state.selectedMilestoneId === milestoneId) {
+    state.selectedMilestoneId = remaining[0]?.id || null;
+  }
+  try {
+    const data = await fetchJson("/api/capsule", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        owner: document.getElementById("ownerInput").value,
+        milestones: remaining,
+        geminiApiKey: document.getElementById("geminiKeyInput").value,
+      }),
+    });
+    renderBundle(data);
+  } catch (err) {
+    document.getElementById("bundleVerifyStatus").textContent = `Remove failed: ${err.message}`;
+  }
 }
 
 function renderTimeline() {
@@ -114,6 +153,7 @@ function renderTimeline() {
     (m) => state.activeCategory === "all" || m.category === state.activeCategory
   );
   for (const m of items) {
+    const row = el("div", "milestone-row");
     const btn = el("button", `milestone-item${state.selectedMilestoneId === m.id ? " selected" : ""}`);
     btn.type = "button";
     const meta = el("div", "milestone-meta");
@@ -125,7 +165,16 @@ function renderTimeline() {
       btn.appendChild(el("div", "milestone-desc", m.summary));
     }
     btn.addEventListener("click", () => inspectProof(m));
-    list.appendChild(btn);
+
+    const delBtn = el("button", "btn-del", "×");
+    delBtn.type = "button";
+    delBtn.setAttribute("aria-label", `Remove ${m.title}`);
+    delBtn.title = "Remove milestone and reseal";
+    delBtn.addEventListener("click", () => removeMilestone(m.id));
+
+    row.appendChild(btn);
+    row.appendChild(delBtn);
+    list.appendChild(row);
   }
 }
 
@@ -207,8 +256,11 @@ function downloadText(filename, mime, content) {
 
 document.getElementById("btnResetSample").addEventListener("click", async () => {
   state.selectedMilestoneId = null;
-  const res = await fetch("/api/sample");
-  renderBundle(await res.json());
+  try {
+    renderBundle(await fetchJson("/api/sample"));
+  } catch (err) {
+    document.getElementById("bundleVerifyStatus").textContent = `Reset failed: ${err.message}`;
+  }
 });
 
 document.getElementById("btnRunGemini").addEventListener("click", async () => {
@@ -221,15 +273,52 @@ document.getElementById("btnRunGemini").addEventListener("click", async () => {
 
 document.getElementById("btnVerifyBundle").addEventListener("click", async () => {
   if (!state.bundle?.capsule) return;
-  const res = await fetch("/api/verify-bundle", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ capsule: state.bundle.capsule }),
-  });
-  const data = await res.json();
-  document.getElementById("bundleVerifyStatus").textContent = data.valid
-    ? `BUNDLE VERIFIED: ${data.verifiedCount}/${data.milestoneCount} inclusion proofs match root ${data.computedRoot.slice(0, 16)}...`
-    : `BUNDLE FAILED: ${data.error || `failed IDs: ${(data.failedIds || []).join(", ")}`}`;
+  try {
+    const data = await fetchJson("/api/verify-bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ capsule: state.bundle.capsule }),
+    });
+    document.getElementById("bundleVerifyStatus").textContent = data.valid
+      ? `BUNDLE VERIFIED: ${data.verifiedCount}/${data.milestoneCount} inclusion proofs match root ${data.computedRoot.slice(0, 16)}...`
+      : `BUNDLE FAILED: ${data.error || `failed IDs: ${(data.failedIds || []).join(", ")}`}`;
+  } catch (err) {
+    document.getElementById("bundleVerifyStatus").textContent = `Bundle verification error: ${err.message}`;
+  }
+});
+
+document.getElementById("btnLoadCurrentToVerifier").addEventListener("click", () => {
+  if (!state.bundle?.capsule) return;
+  document.getElementById("bundleJsonInput").value = JSON.stringify(state.bundle.capsule, null, 2);
+  document.getElementById("externalBundleStatus").textContent = "Loaded current sealed capsule into verifier box.";
+});
+
+document.getElementById("btnVerifyExternalBundle").addEventListener("click", async () => {
+  const raw = document.getElementById("bundleJsonInput").value.trim();
+  const out = document.getElementById("externalBundleStatus");
+  if (!raw) {
+    out.textContent = "Paste an exported capsule JSON first.";
+    return;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    out.textContent = "Invalid JSON syntax.";
+    return;
+  }
+  try {
+    const data = await fetchJson("/api/verify-bundle", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(parsed),
+    });
+    out.textContent = data.valid
+      ? `EXTERNAL BUNDLE VERIFIED: ${data.verifiedCount}/${data.milestoneCount} proofs valid (root ${data.computedRoot.slice(0, 16)}...)`
+      : `EXTERNAL BUNDLE FAILED: ${data.error || `failed IDs: ${(data.failedIds || []).join(", ")}`}`;
+  } catch (err) {
+    out.textContent = `Verification error: ${err.message}`;
+  }
 });
 
 document.getElementById("btnImportGithub").addEventListener("click", async () => {
@@ -281,8 +370,11 @@ document.getElementById("btnInspectSolana").addEventListener("click", async () =
     body: JSON.stringify({ unsignedTxBase64 }),
   });
   const data = await res.json();
+  const parsed = data.parsedMemo
+    ? ` · Root ${data.parsedMemo.merkleRoot.slice(0, 12)}... (${data.parsedMemo.milestoneCount} milestones, owner=${data.parsedMemo.owner})`
+    : "";
   document.getElementById("solanaVerifyResult").textContent = res.ok
-    ? `Decoded ${data.totalTxBytes}B Legacy Tx · Program ${data.programId} · FeePayer ${data.feePayer.slice(0, 10)}... · Memo (${data.memoByteLength}B): ${data.memoText}`
+    ? `Decoded ${data.totalTxBytes}B Legacy Tx · Program ${data.programId} · FeePayer ${data.feePayer.slice(0, 10)}...${parsed}`
     : data.error || "Failed to inspect tx";
 });
 
@@ -338,44 +430,60 @@ document.getElementById("addMilestoneForm").addEventListener("submit", async (e)
 });
 
 document.getElementById("btnExportHtml").addEventListener("click", async () => {
-  const res = await fetch("/api/export/html", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      owner: state.bundle.capsule.owner,
-      milestones: state.bundle.capsule.milestones,
-    }),
-  });
-  const html = await res.text();
-  downloadText("chronocapsule-2026.html", "text/html", html);
+  try {
+    const res = await fetch("/api/export/html", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        owner: state.bundle.capsule.owner,
+        milestones: state.bundle.capsule.milestones,
+      }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const html = await res.text();
+    downloadText("chronocapsule-2026.html", "text/html", html);
+  } catch (err) {
+    document.getElementById("bundleVerifyStatus").textContent = `HTML export failed: ${err.message}`;
+  }
 });
 
 document.getElementById("btnExportJson").addEventListener("click", () => {
   downloadText("chronocapsule-2026.json", "application/json", JSON.stringify(state.bundle, null, 2));
 });
 
-async function exportMarkdownPost(mode, headingText) {
-  const res = await fetch("/api/export/markdown", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      owner: state.bundle.capsule.owner,
-      milestones: state.bundle.capsule.milestones,
-      mode,
-    }),
-  });
-  const md = await res.text();
-  document.getElementById("exportPreviewTitle").textContent = headingText;
-  document.getElementById("exportPreviewBody").textContent = md;
-  document.getElementById("exportPreviewCard").classList.remove("hidden");
+async function exportMarkdownPost(mode, headingText, filename) {
+  try {
+    const res = await fetch("/api/export/markdown", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        owner: state.bundle.capsule.owner,
+        milestones: state.bundle.capsule.milestones,
+        mode,
+      }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const md = await res.text();
+    state.lastExportFilename = filename;
+    document.getElementById("exportPreviewTitle").textContent = headingText;
+    document.getElementById("exportPreviewBody").textContent = md;
+    document.getElementById("exportPreviewCard").classList.remove("hidden");
+  } catch (err) {
+    document.getElementById("bundleVerifyStatus").textContent = `Markdown export failed: ${err.message}`;
+  }
 }
 
 document.getElementById("btnExportMd").addEventListener("click", () => {
-  exportMarkdownPost("archive", "DEV.to #newyearchallenge — 2026 Archive Draft");
+  exportMarkdownPost("archive", "DEV.to #newyearchallenge — 2026 Archive Draft", "dev-2026-archive.md");
 });
 
 document.getElementById("btnExportGoalsMd").addEventListener("click", () => {
-  exportMarkdownPost("goals2027", "DEV.to #newyearchallenge — Goals for 2027 Draft");
+  exportMarkdownPost("goals2027", "DEV.to #newyearchallenge — Goals for 2027 Draft", "dev-2027-goals.md");
+});
+
+document.getElementById("btnDownloadPreview").addEventListener("click", () => {
+  const text = document.getElementById("exportPreviewBody").textContent;
+  downloadText(state.lastExportFilename || "chronocapsule-export.md", "text/markdown", text);
 });
 
 document.getElementById("btnCopyPreview").addEventListener("click", async () => {

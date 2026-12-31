@@ -184,7 +184,7 @@ export function createArchiveServer({ fetchImpl = globalThis.fetch } = {}) {
 
     try {
       if (req.method === "GET" && pathname === "/healthz") {
-        sendJson(res, 200, { ok: true, service: "chronocapsule-2026", version: "0.2.0" });
+        sendJson(res, 200, { ok: true, service: "chronocapsule-2026", version: "0.3.0" });
         return;
       }
 

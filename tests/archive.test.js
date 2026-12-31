@@ -8,6 +8,7 @@ import {
   encodeBase58,
   formatChronoMemo,
   inspectSolanaMemoTransaction,
+  parseChronoMemo,
   SOLANA_MEMO_V2_PROGRAM_ID,
   SOLANA_SYSTEM_PROGRAM_ID,
   verifySolanaMemoSignature,
@@ -370,6 +371,82 @@ test("7. v0.2.0 full bundle verifier, Solana tx inspector, 2027 goals export, an
 
     const metricsText = await (await fetch(`${baseUrl}/metrics`)).text();
     assert.ok(metricsText.includes("chronocapsule_bundles_verified_total 1"));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("8. v0.3.0 duplicate IDs, credentialed repoUrl guard, bundle count tampering, and strict Solana tx parser", async () => {
+  assert.throws(
+    () =>
+      buildMerkleCapsule([
+        { id: "dup-1", date: "2026-04-01", title: "First milestone" },
+        { id: "dup-1", date: "2026-04-02", title: "Second milestone" },
+      ]),
+    /Duplicate milestone id/
+  );
+
+  const sanitizedCap = buildMerkleCapsule([
+    { id: "safe-1", date: "2026-04-03", title: "Valid link", repoUrl: "https://github.com/atrophes/dev-2026-year-archive" },
+    { id: "bad-1", date: "2026-04-04", title: "Cred leak", repoUrl: "https://user:secret@github.com/org/repo" },
+  ]);
+  assert.equal(sanitizedCap.milestones[0].repoUrl, "https://github.com/atrophes/dev-2026-year-archive");
+  assert.equal(sanitizedCap.milestones[1].repoUrl, "");
+
+  const html = renderStandaloneHtml(sanitizedCap, synthesizeOffline(sanitizedCap), {
+    memoText: "CHRONO2026|v1|2026",
+    programId: SOLANA_MEMO_V2_PROGRAM_ID,
+  });
+  assert.ok(html.includes('href="https://github.com/atrophes/dev-2026-year-archive"'));
+  assert.equal(html.includes("secret@"), false);
+
+  const tamperedCountBundle = { ...sanitizedCap, milestoneCount: 99 };
+  const badCount = verifyProofBundle(tamperedCountBundle);
+  assert.equal(badCount.valid, false);
+  assert.equal(badCount.countMatches, false);
+
+  const dupProofBundle = {
+    ...sanitizedCap,
+    proofs: [sanitizedCap.proofs[0], sanitizedCap.proofs[0]],
+  };
+  const badDup = verifyProofBundle(dupProofBundle);
+  assert.equal(badDup.valid, false);
+  assert.ok(badDup.failedIds.includes("safe-1"));
+
+  const memoText = formatChronoMemo({
+    year: 2026,
+    merkleRoot: sanitizedCap.merkleRoot,
+    milestoneCount: 2,
+    owner: "dustin",
+  });
+  const parsedMemo = parseChronoMemo(memoText);
+  assert.equal(parsedMemo.merkleRoot, sanitizedCap.merkleRoot);
+  assert.equal(parsedMemo.milestoneCount, 2);
+  assert.equal(parsedMemo.owner, "dustin");
+
+  const tx = buildSolanaMemoTransaction({ memoText });
+  const inspected = inspectSolanaMemoTransaction(tx.unsignedTxBase64);
+  assert.equal(inspected.valid, true);
+  assert.equal(inspected.parsedMemo.merkleRoot, sanitizedCap.merkleRoot);
+
+  assert.throws(() => inspectSolanaMemoTransaction("not!valid!base64"), /invalid Base64/);
+  const txBytes = Buffer.from(tx.unsignedTxBase64, "base64");
+  const withTrailing = Buffer.concat([txBytes, Buffer.from([0xaa])]).toString("base64");
+  assert.throws(() => inspectSolanaMemoTransaction(withTrailing), /trailing bytes/);
+
+  const server = createArchiveServer({ fetchImpl: async () => new Response("down", { status: 503 }) });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const health = await (await fetch(`${baseUrl}/healthz`)).json();
+    assert.equal(health.version, "0.3.0");
+
+    const badTxRes = await fetch(`${baseUrl}/api/solana/inspect`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ unsignedTxBase64: withTrailing }),
+    });
+    assert.equal(badTxRes.status, 400);
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

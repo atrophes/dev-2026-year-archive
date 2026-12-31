@@ -144,13 +144,26 @@
           <p id="proofStatus" class="verify-status">Click any milestone in the timeline to verify its inclusion proof.</p>
           <code id="proofDetails" class="mono-block">—</code>
         </div>
+
+        <div class="proof-box">
+          <h3>Verify External Proof Bundle JSON</h3>
+          <textarea id="bundleJsonInput" rows="3" placeholder="Paste exported chronocapsule-2026.json (or { capsule }) to verify every Merkle proof" aria-label="Proof bundle JSON"></textarea>
+          <div class="inline-controls">
+            <button id="btnVerifyExternalBundle" class="btn btn-secondary btn-sm-inline" type="button">Verify Pasted JSON</button>
+            <button id="btnLoadCurrentToVerifier" class="btn btn-ghost btn-sm-inline" type="button">Copy Current Bundle</button>
+          </div>
+          <p id="externalBundleStatus" class="verify-status"></p>
+        </div>
       </article>
     </section>
 
     <section id="exportPreviewCard" class="card hidden">
       <div class="section-head">
         <h2 id="exportPreviewTitle">Generated Export</h2>
-        <button id="btnCopyPreview" class="btn btn-secondary" type="button">Copy Output</button>
+        <div class="inline-controls">
+          <button id="btnDownloadPreview" class="btn btn-secondary" type="button">Download .md</button>
+          <button id="btnCopyPreview" class="btn btn-secondary" type="button">Copy Output</button>
+        </div>
       </div>
       <pre id="exportPreviewBody" class="export-pre"></pre>
     </section>

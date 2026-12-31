@@ -80,6 +80,19 @@ function encodeCompactU16(n) {
   return Uint8Array.from(out);
 }
 
+export function parseChronoMemo(memoText) {
+  if (typeof memoText !== "string") return null;
+  const m = /^CHRONO2026\|(v\d+)\|(\d{4})\|([0-9a-f]{64})\|count=(\d+)\|owner=(.+)$/.exec(memoText.trim());
+  if (!m) return null;
+  return {
+    version: m[1],
+    year: Number(m[2]),
+    merkleRoot: m[3],
+    milestoneCount: Number(m[4]),
+    owner: m[5],
+  };
+}
+
 export function formatChronoMemo({ year = 2026, merkleRoot, milestoneCount, owner = "dustin" }) {
   if (typeof merkleRoot !== "string" || !/^[0-9a-f]{64}$/.test(merkleRoot)) {
     throw new Error("merkleRoot must be a 64-char hex SHA-256 digest");
@@ -215,11 +228,18 @@ export function inspectSolanaMemoTransaction(txBase64) {
   if (typeof txBase64 !== "string" || !txBase64.trim()) {
     throw new Error("txBase64 must be a non-empty Base64 string");
   }
-  const raw = Buffer.from(txBase64.trim(), "base64");
+  const cleanB64 = txBase64.replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(cleanB64) || cleanB64.length % 4 !== 0) {
+    throw new Error("txBase64 contains invalid Base64 characters");
+  }
+  const raw = Buffer.from(cleanB64, "base64");
   if (raw.length < 1 + 64 + 3 + 1 + 32 + 1) {
     throw new Error("Solana transaction bytes too short");
   }
   const sigCountInfo = decodeCompactU16(raw, 0);
+  if (sigCountInfo.value < 1) {
+    throw new Error("Solana transaction must declare at least 1 signature");
+  }
   const sigEnd = sigCountInfo.nextOffset + sigCountInfo.value * 64;
   if (sigEnd + 3 > raw.length) {
     throw new Error("Truncated Solana signature table");
@@ -248,22 +268,32 @@ export function inspectSolanaMemoTransaction(txBase64) {
   }
   const programIdIndex = msg[cursor];
   cursor += 1;
+  if (programIdIndex >= accounts.length) {
+    throw new Error("Solana instruction programIdIndex out of bounds");
+  }
   const ixAcctInfo = decodeCompactU16(msg, cursor);
+  if (ixAcctInfo.nextOffset + ixAcctInfo.value > msg.length) {
+    throw new Error("Truncated Solana instruction account indices");
+  }
   cursor = ixAcctInfo.nextOffset + ixAcctInfo.value;
   const ixDataInfo = decodeCompactU16(msg, cursor);
   cursor = ixDataInfo.nextOffset;
   if (cursor + ixDataInfo.value > msg.length) {
     throw new Error("Truncated Solana instruction data");
   }
+  if (ixCountInfo.value === 1 && cursor + ixDataInfo.value !== msg.length) {
+    throw new Error("Unexpected trailing bytes in Solana transaction");
+  }
   const memoBytes = msg.subarray(cursor, cursor + ixDataInfo.value);
   const programId = accounts[programIdIndex] || "";
   const memoText = new TextDecoder("utf-8", { fatal: true }).decode(memoBytes);
+  const parsedMemo = parseChronoMemo(memoText);
   const signedCount = sigCountInfo.value;
   const isUnsignedPlaceholder =
     signedCount >= 1 && raw.subarray(sigCountInfo.nextOffset, sigCountInfo.nextOffset + 64).every((b) => b === 0);
 
   return {
-    valid: programId === SOLANA_MEMO_V2_PROGRAM_ID && memoText.startsWith("CHRONO2026|"),
+    valid: programId === SOLANA_MEMO_V2_PROGRAM_ID && Boolean(parsedMemo),
     numSignatures: signedCount,
     isUnsignedPlaceholder,
     header: { numRequiredSignatures, numReadonlySigned, numReadonlyUnsigned },
@@ -271,6 +301,7 @@ export function inspectSolanaMemoTransaction(txBase64) {
     programId,
     recentBlockhash,
     memoText,
+    parsedMemo,
     memoByteLength: memoBytes.length,
     totalTxBytes: raw.length,
   };

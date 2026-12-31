@@ -53,11 +53,14 @@ export function renderStandaloneHtml(capsule, synthesis, anchor) {
   const rows = capsule.milestones
     .map((m, idx) => {
       const proof = capsule.proofs[idx];
+      const repoHtml = m.repoUrl
+        ? ` <a class="repo-link" href="${escapeHtml(m.repoUrl)}" rel="noopener noreferrer" target="_blank">repo</a>`
+        : "";
       return (
         `<tr>` +
         `<td>${escapeHtml(m.date)}</td>` +
         `<td><span class="pill">${escapeHtml(m.category)}</span></td>` +
-        `<td><strong>${escapeHtml(m.title)}</strong><div class="sub">${escapeHtml(m.summary)}</div></td>` +
+        `<td><strong>${escapeHtml(m.title)}</strong>${repoHtml}<div class="sub">${escapeHtml(m.summary)}</div></td>` +
         `<td>${escapeHtml(String(m.impact))}/10</td>` +
         `<td class="mono">${escapeHtml((proof?.leafHash || "").slice(0, 14))}…</td>` +
         `</tr>`
@@ -95,6 +98,7 @@ export function renderStandaloneHtml(capsule, synthesis, anchor) {
   .stat .v { font-size: 22px; font-weight: 700; color: #38bdf8; }
   .stat .k { font-size: 12px; color: #94a3b8; }
   .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: #1e293b; color: #7dd3fc; font-size: 12px; text-transform: uppercase; }
+  .repo-link { font-size: 12px; color: #38bdf8; text-decoration: none; margin-left: 6px; }
   .sub { font-size: 13px; color: #94a3b8; margin-top: 3px; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; }
   th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #1e293b; vertical-align: top; }

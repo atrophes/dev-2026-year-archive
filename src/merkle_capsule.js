@@ -86,7 +86,17 @@ export function normalizeMilestone(raw, index = 0) {
     : 5;
 
   const repoUrl = sanitizeText(raw.repoUrl || "", 200);
-  const safeRepoUrl = /^https:\/\/[a-zA-Z0-9.-]+/.test(repoUrl) ? repoUrl : "";
+  let safeRepoUrl = "";
+  if (repoUrl) {
+    try {
+      const parsedUrl = new URL(repoUrl);
+      if (parsedUrl.protocol === "https:" && !parsedUrl.username && !parsedUrl.password && parsedUrl.hostname) {
+        safeRepoUrl = parsedUrl.toString();
+      }
+    } catch {
+      safeRepoUrl = "";
+    }
+  }
 
   return {
     id: sanitizeText(raw.id || `m-${dateStr}-${index + 1}`, 64),
@@ -108,6 +118,13 @@ export function normalizeMilestones(rawList) {
     throw new Error("Maximum 500 milestones per capsule");
   }
   const normalized = rawList.map((item, idx) => normalizeMilestone(item, idx));
+  const seenIds = new Set();
+  for (const item of normalized) {
+    if (seenIds.has(item.id)) {
+      throw new Error(`Duplicate milestone id "${item.id}"`);
+    }
+    seenIds.add(item.id);
+  }
   normalized.sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
   return normalized;
 }
@@ -290,13 +307,17 @@ export function verifyProofBundle(bundle) {
   }
 
   const proofById = new Map();
+  const duplicateProofIds = [];
   for (const p of bundle.proofs) {
-    if (p && typeof p.milestoneId === "string" && !proofById.has(p.milestoneId)) {
-      proofById.set(p.milestoneId, p);
+    if (!p || typeof p.milestoneId !== "string") continue;
+    if (proofById.has(p.milestoneId)) {
+      duplicateProofIds.push(p.milestoneId);
+      continue;
     }
+    proofById.set(p.milestoneId, p);
   }
 
-  const failedIds = [];
+  const failedIds = [...duplicateProofIds];
   let verifiedCount = 0;
   for (const m of rebuilt.milestones) {
     const p = proofById.get(m.id);
@@ -313,7 +334,9 @@ export function verifyProofBundle(bundle) {
   }
 
   const rootMatches = rebuilt.merkleRoot === expectedRoot;
-  const countMatches = bundle.proofs.length === rebuilt.milestones.length;
+  const countMatches =
+    bundle.proofs.length === rebuilt.milestones.length &&
+    (bundle.milestoneCount === undefined || bundle.milestoneCount === rebuilt.milestones.length);
   return {
     valid: rootMatches && countMatches && failedIds.length === 0,
     rootMatches,
@@ -322,6 +345,6 @@ export function verifyProofBundle(bundle) {
     computedRoot: rebuilt.merkleRoot,
     milestoneCount: rebuilt.milestones.length,
     verifiedCount,
-    failedIds,
+    failedIds: [...new Set(failedIds)],
   };
 }
