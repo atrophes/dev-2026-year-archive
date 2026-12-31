@@ -163,6 +163,18 @@ export function computeArchiveMetrics(milestones) {
     .sort((a, b) => b.impact - a.impact || b.date.localeCompare(a.date))
     .slice(0, 4);
 
+  const quarterlyCounts = [0, 1, 2, 3].map((qIdx) => {
+    const slice = monthlyCounts.slice(qIdx * 3, qIdx * 3 + 3);
+    const count = slice.reduce((acc, m) => acc + m.count, 0);
+    const impactSum = slice.reduce((acc, m) => acc + m.impactSum, 0);
+    return {
+      quarter: `Q${qIdx + 1}`,
+      count,
+      impactSum,
+      sharePct: Number(((count / milestones.length) * 100).toFixed(1)),
+    };
+  });
+
   return {
     totalMilestones: milestones.length,
     totalImpact,
@@ -170,6 +182,7 @@ export function computeArchiveMetrics(milestones) {
     activeMonths,
     longestStreakMonths,
     peakMonth,
+    quarterlyCounts,
     monthlyCounts,
     categoryCounts,
     topTags,
@@ -231,14 +244,19 @@ export function buildMerkleCapsule(rawList, ownerHandle = "dustin") {
 
 export function verifyMerkleProof(milestone, siblings, expectedRoot) {
   if (!milestone || !Array.isArray(siblings) || typeof expectedRoot !== "string") {
-    return { valid: false, computedRoot: "", leafHash: "" };
+    return { valid: false, computedRoot: "", leafHash: "", error: "Invalid proof payload" };
   }
-  const normalized = normalizeMilestone(milestone);
+  let normalized;
+  try {
+    normalized = normalizeMilestone(milestone);
+  } catch (err) {
+    return { valid: false, computedRoot: "", leafHash: "", error: err.message };
+  }
   const leafHash = hashLeaf(normalized);
   let acc = leafHash;
   for (const sib of siblings) {
     if (typeof sib !== "string" || !/^[0-9a-f]{64}$/.test(sib)) {
-      return { valid: false, computedRoot: "", leafHash };
+      return { valid: false, computedRoot: "", leafHash, error: "Invalid sibling hash" };
     }
     acc = hashPair(acc, sib);
   }
@@ -246,5 +264,64 @@ export function verifyMerkleProof(milestone, siblings, expectedRoot) {
     valid: acc === expectedRoot,
     computedRoot: acc,
     leafHash,
+  };
+}
+
+/**
+ * Verifies an entire exported ChronoCapsule JSON bundle by rebuilding the Merkle tree
+ * from its milestones and validating every inclusion proof against the sealed root.
+ */
+export function verifyProofBundle(bundle) {
+  if (!bundle || typeof bundle !== "object") {
+    return { valid: false, error: "Bundle must be a JSON object", verifiedCount: 0, failedIds: [] };
+  }
+  const expectedRoot = typeof bundle.merkleRoot === "string" ? bundle.merkleRoot : "";
+  if (!/^[0-9a-f]{64}$/.test(expectedRoot)) {
+    return { valid: false, error: "Invalid or missing merkleRoot", verifiedCount: 0, failedIds: [] };
+  }
+  if (!Array.isArray(bundle.milestones) || !Array.isArray(bundle.proofs)) {
+    return { valid: false, error: "Bundle must include milestones and proofs arrays", verifiedCount: 0, failedIds: [] };
+  }
+  let rebuilt;
+  try {
+    rebuilt = buildMerkleCapsule(bundle.milestones, bundle.owner || "dustin");
+  } catch (err) {
+    return { valid: false, error: err.message, verifiedCount: 0, failedIds: [] };
+  }
+
+  const proofById = new Map();
+  for (const p of bundle.proofs) {
+    if (p && typeof p.milestoneId === "string" && !proofById.has(p.milestoneId)) {
+      proofById.set(p.milestoneId, p);
+    }
+  }
+
+  const failedIds = [];
+  let verifiedCount = 0;
+  for (const m of rebuilt.milestones) {
+    const p = proofById.get(m.id);
+    if (!p) {
+      failedIds.push(m.id);
+      continue;
+    }
+    const res = verifyMerkleProof(m, p.siblings, expectedRoot);
+    if (res.valid && res.leafHash === p.leafHash) {
+      verifiedCount += 1;
+    } else {
+      failedIds.push(m.id);
+    }
+  }
+
+  const rootMatches = rebuilt.merkleRoot === expectedRoot;
+  const countMatches = bundle.proofs.length === rebuilt.milestones.length;
+  return {
+    valid: rootMatches && countMatches && failedIds.length === 0,
+    rootMatches,
+    countMatches,
+    expectedRoot,
+    computedRoot: rebuilt.merkleRoot,
+    milestoneCount: rebuilt.milestones.length,
+    verifiedCount,
+    failedIds,
   };
 }

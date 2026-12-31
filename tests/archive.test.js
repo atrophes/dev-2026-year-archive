@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { buildMerkleCapsule, canonicalJson, verifyMerkleProof } from "../src/merkle_capsule.js";
+import { buildMerkleCapsule, canonicalJson, verifyMerkleProof, verifyProofBundle } from "../src/merkle_capsule.js";
 import {
   buildSolanaMemoTransaction,
   decodeBase58,
   encodeBase58,
   formatChronoMemo,
+  inspectSolanaMemoTransaction,
   SOLANA_MEMO_V2_PROGRAM_ID,
   SOLANA_SYSTEM_PROGRAM_ID,
   verifySolanaMemoSignature,
@@ -288,6 +289,87 @@ test("6. HTTP server security headers, payload guards, exports, and 20x concurre
     const metricsRes = await fetch(`${baseUrl}/metrics`);
     const metricsText = await metricsRes.text();
     assert.ok(metricsText.includes("chronocapsule_merkle_proofs_verified_total 20"));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("7. v0.2.0 full bundle verifier, Solana tx inspector, 2027 goals export, and chunked guard", async () => {
+  const capsule = buildMerkleCapsule(SAMPLE_2026_MILESTONES, "dustin");
+  assert.equal(capsule.metrics.quarterlyCounts.length, 4);
+  const fullOk = verifyProofBundle(capsule);
+  assert.equal(fullOk.valid, true);
+  assert.equal(fullOk.verifiedCount, 14);
+
+  const tamperedBundle = {
+    ...capsule,
+    milestones: capsule.milestones.map((m, idx) => (idx === 2 ? { ...m, impact: 1 } : m)),
+  };
+  const fullBad = verifyProofBundle(tamperedBundle);
+  assert.equal(fullBad.valid, false);
+  assert.equal(fullBad.rootMatches, false);
+
+  const invalidProofRes = verifyMerkleProof({ date: "2026-02-31", title: "Bad" }, [], capsule.merkleRoot);
+  assert.equal(invalidProofRes.valid, false);
+  assert.ok(invalidProofRes.error);
+
+  const memoText = formatChronoMemo({
+    year: 2026,
+    merkleRoot: capsule.merkleRoot,
+    milestoneCount: capsule.milestoneCount,
+    owner: "dustin",
+  });
+  const tx = buildSolanaMemoTransaction({ memoText });
+  const inspected = inspectSolanaMemoTransaction(tx.unsignedTxBase64);
+  assert.equal(inspected.valid, true);
+  assert.equal(inspected.isUnsignedPlaceholder, true);
+  assert.equal(inspected.programId, SOLANA_MEMO_V2_PROGRAM_ID);
+  assert.equal(inspected.memoText, memoText);
+
+  const goalsMd = renderDevToMarkdown(capsule, synthesizeOffline(capsule), { memoText }, { mode: "goals2027" });
+  assert.ok(goalsMd.includes("Goals for 2027"));
+  assert.ok(goalsMd.includes("Q1 2027"));
+
+  const server = createArchiveServer({ fetchImpl: async () => new Response("down", { status: 503 }) });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  try {
+    const bundleRes = await fetch(`${baseUrl}/api/verify-bundle`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ capsule }),
+    });
+    const bundleJson = await bundleRes.json();
+    assert.equal(bundleJson.valid, true);
+    assert.equal(bundleJson.verifiedCount, 14);
+
+    const inspectRes = await fetch(`${baseUrl}/api/solana/inspect`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ unsignedTxBase64: tx.unsignedTxBase64 }),
+    });
+    const inspectJson = await inspectRes.json();
+    assert.equal(inspectJson.valid, true);
+    assert.equal(inspectJson.memoText, memoText);
+
+    const goalsRes = await fetch(`${baseUrl}/api/export/markdown`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ owner: "dustin", mode: "goals2027" }),
+    });
+    assert.equal(goalsRes.status, 200);
+    const goalsText = await goalsRes.text();
+    assert.ok(goalsText.includes("My 2027 Engineering Roadmap"));
+
+    const emptyMilestonesRes = await fetch(`${baseUrl}/api/capsule`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ owner: "dustin", milestones: [] }),
+    });
+    assert.equal(emptyMilestonesRes.status, 400);
+
+    const metricsText = await (await fetch(`${baseUrl}/metrics`)).text();
+    assert.ok(metricsText.includes("chronocapsule_bundles_verified_total 1"));
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }

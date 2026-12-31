@@ -129,6 +129,18 @@ function renderTimeline() {
   }
 }
 
+function renderQuarterlyStrip(quarterlyCounts = []) {
+  const strip = document.getElementById("quarterlyStrip");
+  if (!strip) return;
+  strip.replaceChildren();
+  for (const q of quarterlyCounts) {
+    const chip = el("div", "quarter-pill");
+    chip.appendChild(el("strong", "", q.quarter));
+    chip.appendChild(el("span", "", ` ${q.count} items · ${q.impactSum} pts (${q.sharePct}%)`));
+    strip.appendChild(chip);
+  }
+}
+
 function renderBundle(bundle) {
   state.bundle = bundle;
   const { capsule, anchor, synthesis } = bundle;
@@ -139,8 +151,10 @@ function renderBundle(bundle) {
   document.getElementById("kpiImpact").textContent = `${capsule.metrics.averageImpact}/10`;
   document.getElementById("merkleRootText").textContent = capsule.merkleRoot;
   document.getElementById("statusBadge").textContent = `Sealed · ${capsule.milestoneCount} milestones`;
+  document.getElementById("bundleVerifyStatus").textContent = "";
 
   renderHeatmap(capsule.metrics.monthlyCounts);
+  renderQuarterlyStrip(capsule.metrics.quarterlyCounts);
 
   document.getElementById("synthProviderBadge").textContent = `${synthesis.provider} (${synthesis.model})`;
   document.getElementById("synthHeadline").textContent = synthesis.headline;
@@ -197,7 +211,26 @@ document.getElementById("btnResetSample").addEventListener("click", async () => 
   renderBundle(await res.json());
 });
 
-document.getElementById("btnRunGemini").addEventListener("click", rebuildCapsule);
+document.getElementById("btnRunGemini").addEventListener("click", async () => {
+  try {
+    await rebuildCapsule();
+  } catch (err) {
+    document.getElementById("bundleVerifyStatus").textContent = `Synthesis error: ${err.message}`;
+  }
+});
+
+document.getElementById("btnVerifyBundle").addEventListener("click", async () => {
+  if (!state.bundle?.capsule) return;
+  const res = await fetch("/api/verify-bundle", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ capsule: state.bundle.capsule }),
+  });
+  const data = await res.json();
+  document.getElementById("bundleVerifyStatus").textContent = data.valid
+    ? `BUNDLE VERIFIED: ${data.verifiedCount}/${data.milestoneCount} inclusion proofs match root ${data.computedRoot.slice(0, 16)}...`
+    : `BUNDLE FAILED: ${data.error || `failed IDs: ${(data.failedIds || []).join(", ")}`}`;
+});
 
 document.getElementById("btnImportGithub").addEventListener("click", async () => {
   const username = document.getElementById("ownerInput").value.trim();
@@ -238,6 +271,19 @@ document.getElementById("btnPrepareSolana").addEventListener("click", async () =
       ? `Prepared against live ${network} slot ${data.slot}`
       : data.rpcWarning || "Prepared unsigned Memo v2 transaction";
   }
+});
+
+document.getElementById("btnInspectSolana").addEventListener("click", async () => {
+  const unsignedTxBase64 = document.getElementById("solanaTxPreview").textContent.trim();
+  const res = await fetch("/api/solana/inspect", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ unsignedTxBase64 }),
+  });
+  const data = await res.json();
+  document.getElementById("solanaVerifyResult").textContent = res.ok
+    ? `Decoded ${data.totalTxBytes}B Legacy Tx · Program ${data.programId} · FeePayer ${data.feePayer.slice(0, 10)}... · Memo (${data.memoByteLength}B): ${data.memoText}`
+    : data.error || "Failed to inspect tx";
 });
 
 document.getElementById("btnVerifySolana").addEventListener("click", async () => {
@@ -281,7 +327,12 @@ document.getElementById("addMilestoneForm").addEventListener("submit", async (e)
       geminiApiKey: document.getElementById("geminiKeyInput").value,
     }),
   });
-  renderBundle(await res.json());
+  const data = await res.json();
+  if (!res.ok) {
+    document.getElementById("bundleVerifyStatus").textContent = data.error || "Failed to add milestone";
+    return;
+  }
+  renderBundle(data);
   document.getElementById("mTitle").value = "";
   document.getElementById("mSummary").value = "";
 });
@@ -303,19 +354,28 @@ document.getElementById("btnExportJson").addEventListener("click", () => {
   downloadText("chronocapsule-2026.json", "application/json", JSON.stringify(state.bundle, null, 2));
 });
 
-document.getElementById("btnExportMd").addEventListener("click", async () => {
+async function exportMarkdownPost(mode, headingText) {
   const res = await fetch("/api/export/markdown", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       owner: state.bundle.capsule.owner,
       milestones: state.bundle.capsule.milestones,
+      mode,
     }),
   });
   const md = await res.text();
-  document.getElementById("exportPreviewTitle").textContent = "DEV.to #newyearchallenge Submission Draft";
+  document.getElementById("exportPreviewTitle").textContent = headingText;
   document.getElementById("exportPreviewBody").textContent = md;
   document.getElementById("exportPreviewCard").classList.remove("hidden");
+}
+
+document.getElementById("btnExportMd").addEventListener("click", () => {
+  exportMarkdownPost("archive", "DEV.to #newyearchallenge — 2026 Archive Draft");
+});
+
+document.getElementById("btnExportGoalsMd").addEventListener("click", () => {
+  exportMarkdownPost("goals2027", "DEV.to #newyearchallenge — Goals for 2027 Draft");
 });
 
 document.getElementById("btnCopyPreview").addEventListener("click", async () => {

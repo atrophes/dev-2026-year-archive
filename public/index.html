@@ -20,7 +20,8 @@
       <span id="statusBadge" class="badge">Merkle Sealed</span>
       <button id="btnExportHtml" class="btn btn-secondary" type="button">Export HTML Capsule</button>
       <button id="btnExportJson" class="btn btn-secondary" type="button">Export Proof JSON</button>
-      <button id="btnExportMd" class="btn btn-primary" type="button">DEV.to #newyearchallenge Post</button>
+      <button id="btnExportMd" class="btn btn-primary" type="button">DEV.to 2026 Archive</button>
+      <button id="btnExportGoalsMd" class="btn btn-secondary" type="button">DEV.to 2027 Goals</button>
     </div>
   </header>
 
@@ -46,10 +47,13 @@
       </div>
 
       <div id="heatmapContainer" class="heatmap-box"></div>
+      <div id="quarterlyStrip" class="quarter-strip"></div>
       <div class="merkle-bar">
         <span class="mono-label">SHA-256 Merkle Root:</span>
         <code id="merkleRootText" class="mono-code">—</code>
+        <button id="btnVerifyBundle" class="btn btn-secondary btn-sm" type="button">Verify Full Bundle</button>
       </div>
+      <p id="bundleVerifyStatus" class="verify-status"></p>
     </section>
 
     <section class="two-col">
@@ -92,6 +96,7 @@
             <option value="mainnet-beta">Solana Mainnet-Beta</option>
           </select>
           <button id="btnPrepareSolana" class="btn btn-secondary" type="button">Prepare Unsigned Tx</button>
+          <button id="btnInspectSolana" class="btn btn-ghost" type="button">Inspect Tx Bytes</button>
         </div>
         <div class="field-stack">
           <label>Unsigned Tx (Base64)</label>

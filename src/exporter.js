@@ -65,6 +65,12 @@ export function renderStandaloneHtml(capsule, synthesis, anchor) {
     })
     .join("\n");
 
+  const quartersHtml = (capsule.metrics.quarterlyCounts || [])
+    .map(
+      (q) =>
+        `<div class="stat"><div class="v">${escapeHtml(String(q.count))}</div><div class="k">${escapeHtml(q.quarter)} · ${escapeHtml(String(q.impactSum))} pts (${escapeHtml(String(q.sharePct))}%)</div></div>`
+    )
+    .join("");
   const themesHtml = (synthesis?.dominantThemes || [])
     .map((t) => `<li>${escapeHtml(t)}</li>`)
     .join("");
@@ -107,6 +113,7 @@ export function renderStandaloneHtml(capsule, synthesis, anchor) {
       <div class="stat"><div class="v">${escapeHtml(String(capsule.metrics.averageImpact))}/10</div><div class="k">Avg Impact</div></div>
     </div>
     <div>${svg}</div>
+    <div class="grid">${quartersHtml}</div>
   </div>
   <div class="card">
     <h2>Cryptographic Seal &amp; Solana Memo v2 Anchor</h2>
@@ -132,7 +139,12 @@ export function renderStandaloneHtml(capsule, synthesis, anchor) {
 </html>`;
 }
 
-export function renderDevToMarkdown(capsule, synthesis, anchor, { repoUrl = "https://github.com/atrophes/dev-2026-year-archive" } = {}) {
+export function renderDevToMarkdown(
+  capsule,
+  synthesis,
+  anchor,
+  { repoUrl = "https://github.com/atrophes/dev-2026-year-archive", mode = "archive" } = {}
+) {
   const safeRepo = sanitizeMdInline(repoUrl);
   const topLines = capsule.milestones
     .slice()
@@ -150,6 +162,42 @@ export function renderDevToMarkdown(capsule, synthesis, anchor, { repoUrl = "htt
   const goals = (synthesis?.goals2027 || [])
     .map((g) => `- ${sanitizeMdInline(g)}`)
     .join("\n");
+  const quarterRows = (capsule.metrics.quarterlyCounts || [])
+    .map((q) => `| ${sanitizeMdInline(q.quarter)} | ${q.count} | ${q.impactSum} | ${q.sharePct}% |`)
+    .join("\n");
+
+  if (mode === "goals2027") {
+    return `---
+title: "My 2027 Engineering Roadmap, Anchored to a Merkle-Verified 2026 Archive"
+published: false
+tags: devchallenge, newyearchallenge, goals, career
+---
+
+*This is a submission for the [DEV New Year Challenge: Goals for 2027](https://dev.to/challenges/new-year-2026-12-30)*
+
+## Looking Back at 2026 (Verified Baseline)
+${sanitizeMdInline(synthesis?.executiveSummary || "A measurable 2026 engineering baseline sealed with SHA-256 Merkle proofs.")}
+
+| Quarter | Milestones | Impact Sum | Share |
+| :--- | :---: | :---: | :---: |
+${quarterRows}
+
+- **SHA-2026 Merkle Baseline Root:** \`${sanitizeMdInline(capsule.merkleRoot)}\`
+- **Solana SPL Memo v2 Anchor:** \`${sanitizeMdInline(anchor?.memoText || "")}\`
+
+## My Core 2027 Engineering Goals
+${goals}
+
+### Quarterly 2027 Execution Plan
+- **Q1 2027 — Ship & Submit:** Convert top 2026 prototypes into production-tested, zero-dependency open-source releases and publish benchmarked tutorials.
+- **Q2 2027 — Formalize & Harden:** Expand property-based and fuzz verification suites across security, policy-firewall, and consensus tooling.
+- **Q3 2027 — Scale Community & Audits:** Run public benchmark suites and peer security reviews with reproducible CI telemetry.
+- **Q4 2027 — Seal the 2027 Capsule:** Anchor each quarterly milestone Merkle root on Solana Devnet/Mainnet so 2027 progress is independently auditable.
+
+## Open-Source Companion Tool
+${safeRepo}
+`;
+  }
 
   return `---
 title: "ChronoCapsule 2026: A Verifiable Local-First Year-in-Review Powered by Solana Memo v2 & Gemini"
@@ -214,6 +262,9 @@ export function renderPrometheusMetrics(stats) {
     "# HELP chronocapsule_gemini_syntheses_total Total AI/offline capsule syntheses.",
     "# TYPE chronocapsule_gemini_syntheses_total counter",
     `chronocapsule_gemini_syntheses_total ${stats.synthesesRun}`,
+    "# HELP chronocapsule_bundles_verified_total Total full JSON capsule bundles verified.",
+    "# TYPE chronocapsule_bundles_verified_total counter",
+    `chronocapsule_bundles_verified_total ${stats.bundlesVerified}`,
     "",
   ].join("\n");
 }

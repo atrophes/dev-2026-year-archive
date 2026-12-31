@@ -3,11 +3,12 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildMerkleCapsule, verifyMerkleProof } from "./merkle_capsule.js";
+import { buildMerkleCapsule, verifyMerkleProof, verifyProofBundle } from "./merkle_capsule.js";
 import {
   buildSolanaMemoTransaction,
   fetchLatestSolanaBlockhash,
   formatChronoMemo,
+  inspectSolanaMemoTransaction,
   verifySolanaMemoSignature,
 } from "./solana_anchor.js";
 import { synthesizeWithGemini } from "./gemini_synthesizer.js";
@@ -127,12 +128,14 @@ export function createArchiveServer({ fetchImpl = globalThis.fetch } = {}) {
     proofsVerified: 0,
     solanaTxBuilt: 0,
     synthesesRun: 0,
+    bundlesVerified: 0,
   };
 
   async function buildFullBundle(body) {
-    const rawMilestones = Array.isArray(body.milestones) && body.milestones.length > 0
-      ? body.milestones
-      : SAMPLE_2026_MILESTONES;
+    if (body.milestones !== undefined && (!Array.isArray(body.milestones) || body.milestones.length === 0)) {
+      throw new HttpRequestError(400, "milestones must be a non-empty array when provided");
+    }
+    const rawMilestones = Array.isArray(body.milestones) ? body.milestones : SAMPLE_2026_MILESTONES;
     const owner = typeof body.owner === "string" ? body.owner : "dustin";
     const capsule = buildMerkleCapsule(rawMilestones, owner);
     stats.capsulesBuilt += 1;
@@ -170,12 +173,18 @@ export function createArchiveServer({ fetchImpl = globalThis.fetch } = {}) {
 
   const server = http.createServer(async (req, res) => {
     stats.httpRequests += 1;
-    const reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+    let reqUrl;
+    try {
+      reqUrl = new URL(req.url || "/", "http://127.0.0.1");
+    } catch {
+      sendJson(res, 400, { error: "Malformed request URL" });
+      return;
+    }
     const pathname = reqUrl.pathname;
 
     try {
       if (req.method === "GET" && pathname === "/healthz") {
-        sendJson(res, 200, { ok: true, service: "chronocapsule-2026", version: "0.1.0" });
+        sendJson(res, 200, { ok: true, service: "chronocapsule-2026", version: "0.2.0" });
         return;
       }
 
@@ -201,6 +210,15 @@ export function createArchiveServer({ fetchImpl = globalThis.fetch } = {}) {
         const body = await readJsonBody(req);
         const result = verifyMerkleProof(body.milestone, body.siblings, body.merkleRoot);
         stats.proofsVerified += 1;
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/verify-bundle") {
+        const body = await readJsonBody(req);
+        const bundleTarget = body.capsule && typeof body.capsule === "object" ? body.capsule : body;
+        const result = verifyProofBundle(bundleTarget);
+        stats.bundlesVerified += 1;
         sendJson(res, 200, result);
         return;
       }
@@ -244,6 +262,13 @@ export function createArchiveServer({ fetchImpl = globalThis.fetch } = {}) {
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/solana/inspect") {
+        const body = await readJsonBody(req);
+        const result = inspectSolanaMemoTransaction(body.unsignedTxBase64);
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/solana/verify") {
         const body = await readJsonBody(req);
         const network = body.network === "mainnet-beta" ? "mainnet-beta" : "devnet";
@@ -280,8 +305,10 @@ export function createArchiveServer({ fetchImpl = globalThis.fetch } = {}) {
       if (req.method === "POST" && pathname === "/api/export/markdown") {
         const body = await readJsonBody(req);
         const bundle = await buildFullBundle(body);
+        const mode = body.mode === "goals2027" ? "goals2027" : "archive";
         const md = renderDevToMarkdown(bundle.capsule, bundle.synthesis, bundle.anchor, {
           repoUrl: typeof body.repoUrl === "string" && body.repoUrl.trim() ? body.repoUrl.trim() : undefined,
+          mode,
         });
         sendText(res, 200, "text/markdown; charset=utf-8", md);
         return;

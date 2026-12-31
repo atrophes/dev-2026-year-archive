@@ -191,6 +191,91 @@ export async function fetchLatestSolanaBlockhash({
  * Verifies on-chain via Solana JSON-RPC `getTransaction` that a finalized signature
  * contains an SPL Memo v2 log/instruction matching the capsule's Merkle root.
  */
+function decodeCompactU16(bytes, offset) {
+  let value = 0;
+  let shift = 0;
+  let pos = offset;
+  for (let i = 0; i < 3; i += 1) {
+    if (pos >= bytes.length) throw new Error("Unexpected EOF in compact-u16");
+    const b = bytes[pos];
+    pos += 1;
+    value |= (b & 0x7f) << shift;
+    if ((b & 0x80) === 0) {
+      return { value, nextOffset: pos };
+    }
+    shift += 7;
+  }
+  throw new Error("Invalid compact-u16 encoding");
+}
+
+/**
+ * Decodes and verifies a Base64-encoded Legacy Solana Memo v2 transaction envelope.
+ */
+export function inspectSolanaMemoTransaction(txBase64) {
+  if (typeof txBase64 !== "string" || !txBase64.trim()) {
+    throw new Error("txBase64 must be a non-empty Base64 string");
+  }
+  const raw = Buffer.from(txBase64.trim(), "base64");
+  if (raw.length < 1 + 64 + 3 + 1 + 32 + 1) {
+    throw new Error("Solana transaction bytes too short");
+  }
+  const sigCountInfo = decodeCompactU16(raw, 0);
+  const sigEnd = sigCountInfo.nextOffset + sigCountInfo.value * 64;
+  if (sigEnd + 3 > raw.length) {
+    throw new Error("Truncated Solana signature table");
+  }
+  const msg = raw.subarray(sigEnd);
+  const numRequiredSignatures = msg[0];
+  const numReadonlySigned = msg[1];
+  const numReadonlyUnsigned = msg[2];
+
+  const acctCountInfo = decodeCompactU16(msg, 3);
+  let cursor = acctCountInfo.nextOffset;
+  const accounts = [];
+  for (let i = 0; i < acctCountInfo.value; i += 1) {
+    if (cursor + 32 > msg.length) throw new Error("Truncated Solana account keys");
+    accounts.push(encodeBase58(msg.subarray(cursor, cursor + 32)));
+    cursor += 32;
+  }
+  if (cursor + 32 > msg.length) throw new Error("Truncated Solana blockhash");
+  const recentBlockhash = encodeBase58(msg.subarray(cursor, cursor + 32));
+  cursor += 32;
+
+  const ixCountInfo = decodeCompactU16(msg, cursor);
+  cursor = ixCountInfo.nextOffset;
+  if (ixCountInfo.value < 1 || cursor >= msg.length) {
+    throw new Error("Transaction contains no instructions");
+  }
+  const programIdIndex = msg[cursor];
+  cursor += 1;
+  const ixAcctInfo = decodeCompactU16(msg, cursor);
+  cursor = ixAcctInfo.nextOffset + ixAcctInfo.value;
+  const ixDataInfo = decodeCompactU16(msg, cursor);
+  cursor = ixDataInfo.nextOffset;
+  if (cursor + ixDataInfo.value > msg.length) {
+    throw new Error("Truncated Solana instruction data");
+  }
+  const memoBytes = msg.subarray(cursor, cursor + ixDataInfo.value);
+  const programId = accounts[programIdIndex] || "";
+  const memoText = new TextDecoder("utf-8", { fatal: true }).decode(memoBytes);
+  const signedCount = sigCountInfo.value;
+  const isUnsignedPlaceholder =
+    signedCount >= 1 && raw.subarray(sigCountInfo.nextOffset, sigCountInfo.nextOffset + 64).every((b) => b === 0);
+
+  return {
+    valid: programId === SOLANA_MEMO_V2_PROGRAM_ID && memoText.startsWith("CHRONO2026|"),
+    numSignatures: signedCount,
+    isUnsignedPlaceholder,
+    header: { numRequiredSignatures, numReadonlySigned, numReadonlyUnsigned },
+    feePayer: accounts[0] || "",
+    programId,
+    recentBlockhash,
+    memoText,
+    memoByteLength: memoBytes.length,
+    totalTxBytes: raw.length,
+  };
+}
+
 export async function verifySolanaMemoSignature({
   signature,
   expectedMerkleRoot,
@@ -200,7 +285,10 @@ export async function verifySolanaMemoSignature({
   if (typeof signature !== "string" || signature.length < 32 || signature.length > 100) {
     throw new Error("Invalid Solana transaction signature format");
   }
-  decodeBase58(signature);
+  const sigBytes = decodeBase58(signature);
+  if (sigBytes.length !== 64) {
+    throw new Error("Solana transaction signature must decode to 64 bytes");
+  }
   if (typeof expectedMerkleRoot !== "string" || !/^[0-9a-f]{64}$/.test(expectedMerkleRoot)) {
     throw new Error("expectedMerkleRoot must be a 64-char hex digest");
   }
@@ -247,11 +335,15 @@ export async function verifySolanaMemoSignature({
   }
 
   const matchedMemo = memoTexts.find((txt) => txt.includes(expectedMerkleRoot));
+  const explorerUrl = `https://explorer.solana.com/tx/${encodeURIComponent(signature)}${
+    network === "devnet" ? "?cluster=devnet" : ""
+  }`;
   return {
     verified: Boolean(matchedMemo),
     reason: matchedMemo ? "merkle_root_anchored_on_solana" : "memo_root_mismatch",
     network,
     signature,
+    explorerUrl,
     slot: tx.slot ?? null,
     blockTime: tx.blockTime ?? null,
     memoTexts,
