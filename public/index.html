@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ChronoCapsule 2026 — Verifiable Engineering Time Capsule</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo-dot" aria-hidden="true"></div>
+      <div>
+        <h1>ChronoCapsule 2026</h1>
+        <p class="subtitle">Local-First Year-in-Review &middot; SHA-256 Merkle Seal &middot; Solana Memo v2 &middot; Gemini 2.5 Flash</p>
+      </div>
+    </div>
+    <div class="top-actions">
+      <span id="statusBadge" class="badge">Merkle Sealed</span>
+      <button id="btnExportHtml" class="btn btn-secondary" type="button">Export HTML Capsule</button>
+      <button id="btnExportJson" class="btn btn-secondary" type="button">Export Proof JSON</button>
+      <button id="btnExportMd" class="btn btn-primary" type="button">DEV.to #newyearchallenge Post</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="card stats-card">
+      <div class="section-head">
+        <h2>2026 Activity Pulse &amp; Capsule Summary</h2>
+        <div class="inline-controls">
+          <label class="field-inline">
+            <span>Handle</span>
+            <input id="ownerInput" type="text" value="dustin" maxlength="39" aria-label="Archive owner handle">
+          </label>
+          <button id="btnImportGithub" class="btn btn-secondary" type="button">Import Public GitHub</button>
+          <button id="btnResetSample" class="btn btn-ghost" type="button">Load 2026 Sample</button>
+        </div>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="kpi"><div id="kpiCount" class="kpi-val">0</div><div class="kpi-lbl">Milestones</div></div>
+        <div class="kpi"><div id="kpiMonths" class="kpi-val">0/12</div><div class="kpi-lbl">Active Months</div></div>
+        <div class="kpi"><div id="kpiStreak" class="kpi-val">0m</div><div class="kpi-lbl">Longest Streak</div></div>
+        <div class="kpi"><div id="kpiImpact" class="kpi-val">0/10</div><div class="kpi-lbl">Avg Impact</div></div>
+      </div>
+
+      <div id="heatmapContainer" class="heatmap-box"></div>
+      <div class="merkle-bar">
+        <span class="mono-label">SHA-256 Merkle Root:</span>
+        <code id="merkleRootText" class="mono-code">—</code>
+      </div>
+    </section>
+
+    <section class="two-col">
+      <article class="card">
+        <div class="section-head">
+          <h2>Google AI (Gemini 2.5 Flash) Reflection</h2>
+          <span id="synthProviderBadge" class="pill">deterministic-offline</span>
+        </div>
+        <p id="synthHeadline" class="headline"></p>
+        <p id="synthSummary" class="muted"></p>
+        <div class="synth-cols">
+          <div>
+            <h3>2026 Themes</h3>
+            <ul id="synthThemes" class="clean-list"></ul>
+          </div>
+          <div>
+            <h3>2027 Goals</h3>
+            <ul id="synthGoals" class="clean-list"></ul>
+          </div>
+        </div>
+        <div class="gemini-row">
+          <input id="geminiKeyInput" type="password" placeholder="Optional Gemini API Key (never stored)" aria-label="Optional Gemini API Key">
+          <button id="btnRunGemini" class="btn btn-secondary" type="button">Synthesize Capsule</button>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="section-head">
+          <h2>Solana SPL Memo v2 Anchor</h2>
+          <span class="pill">MemoSq4g…mfcHr</span>
+        </div>
+        <p class="muted">Embeds your archive's Merkle root into an unsigned Solana Legacy transaction (zero private keys handled locally) and verifies finalized signatures via JSON-RPC.</p>
+        <div class="field-stack">
+          <label>Memo Payload</label>
+          <code id="solanaMemoText" class="mono-block">—</code>
+        </div>
+        <div class="inline-controls">
+          <select id="solanaNetwork" aria-label="Solana network">
+            <option value="devnet">Solana Devnet</option>
+            <option value="mainnet-beta">Solana Mainnet-Beta</option>
+          </select>
+          <button id="btnPrepareSolana" class="btn btn-secondary" type="button">Prepare Unsigned Tx</button>
+        </div>
+        <div class="field-stack">
+          <label>Unsigned Tx (Base64)</label>
+          <code id="solanaTxPreview" class="mono-block">—</code>
+        </div>
+        <div class="gemini-row">
+          <input id="solanaSigInput" type="text" placeholder="Paste Solana tx signature to verify Memo" aria-label="Solana transaction signature">
+          <button id="btnVerifySolana" class="btn btn-secondary" type="button">Verify On-Chain</button>
+        </div>
+        <p id="solanaVerifyResult" class="verify-status"></p>
+      </article>
+    </section>
+
+    <section class="two-col">
+      <article class="card">
+        <div class="section-head">
+          <h2>2026 Milestone Timeline</h2>
+          <div id="categoryFilters" class="filter-row"></div>
+        </div>
+        <div id="timelineList" class="timeline-list"></div>
+      </article>
+
+      <article class="card">
+        <div class="section-head">
+          <h2>Add Milestone &amp; Verify Merkle Proof</h2>
+        </div>
+        <form id="addMilestoneForm" class="form-grid">
+          <input id="mDate" type="date" value="2026-12-31" required aria-label="Milestone date">
+          <select id="mCategory" aria-label="Milestone category">
+            <option value="shipping">Shipping</option>
+            <option value="oss">OSS</option>
+            <option value="security">Security</option>
+            <option value="writing">Writing</option>
+            <option value="learning">Learning</option>
+          </select>
+          <input id="mTitle" type="text" placeholder="Milestone title" maxlength="140" required aria-label="Milestone title">
+          <input id="mImpact" type="number" min="1" max="10" value="8" aria-label="Impact score 1 to 10">
+          <input id="mTags" type="text" placeholder="Tags (comma separated)" aria-label="Tags">
+          <textarea id="mSummary" rows="2" placeholder="Short summary of what you shipped or learned" maxlength="400" aria-label="Milestone summary"></textarea>
+          <button class="btn btn-primary" type="submit">Add &amp; Reseal Merkle Root</button>
+        </form>
+
+        <div class="proof-box">
+          <h3>Selected Milestone Merkle Proof</h3>
+          <p id="proofStatus" class="verify-status">Click any milestone in the timeline to verify its inclusion proof.</p>
+          <code id="proofDetails" class="mono-block">—</code>
+        </div>
+      </article>
+    </section>
+
+    <section id="exportPreviewCard" class="card hidden">
+      <div class="section-head">
+        <h2 id="exportPreviewTitle">Generated Export</h2>
+        <button id="btnCopyPreview" class="btn btn-secondary" type="button">Copy Output</button>
+      </div>
+      <pre id="exportPreviewBody" class="export-pre"></pre>
+    </section>
+  </main>
+
+  <script src="/app.js" type="module"></script>
+</body>
+</html>

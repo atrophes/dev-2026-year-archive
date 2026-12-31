@@ -1,0 +1,294 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { buildMerkleCapsule, canonicalJson, verifyMerkleProof } from "../src/merkle_capsule.js";
+import {
+  buildSolanaMemoTransaction,
+  decodeBase58,
+  encodeBase58,
+  formatChronoMemo,
+  SOLANA_MEMO_V2_PROGRAM_ID,
+  SOLANA_SYSTEM_PROGRAM_ID,
+  verifySolanaMemoSignature,
+} from "../src/solana_anchor.js";
+import { GEMINI_MODEL, synthesizeOffline, synthesizeWithGemini } from "../src/gemini_synthesizer.js";
+import { parseGitHubEventsToMilestones, SAMPLE_2026_MILESTONES } from "../src/github_ingest.js";
+import { renderDevToMarkdown, renderStandaloneHtml } from "../src/exporter.js";
+import { createArchiveServer } from "../src/server.js";
+
+test("1. Canonical Merkle capsule is deterministic and tamper-evident", () => {
+  const reversed = [...SAMPLE_2026_MILESTONES].reverse().map((m) => ({
+    tags: m.tags,
+    summary: m.summary,
+    impact: m.impact,
+    category: m.category,
+    title: m.title,
+    date: m.date,
+    id: m.id,
+  }));
+
+  const a = buildMerkleCapsule(SAMPLE_2026_MILESTONES, "dustin");
+  const b = buildMerkleCapsule(reversed, "dustin");
+
+  assert.equal(a.merkleRoot, b.merkleRoot);
+  assert.equal(a.milestoneCount, 14);
+  assert.equal(canonicalJson({ b: 2, a: 1 }), '{"a":1,"b":2}');
+
+  for (let i = 0; i < a.milestones.length; i += 1) {
+    const res = verifyMerkleProof(a.milestones[i], a.proofs[i].siblings, a.merkleRoot);
+    assert.equal(res.valid, true);
+  }
+
+  const tampered = { ...a.milestones[0], impact: 1 };
+  const bad = verifyMerkleProof(tampered, a.proofs[0].siblings, a.merkleRoot);
+  assert.equal(bad.valid, false);
+});
+
+test("2. Rejects invalid calendar dates and strips control/bidi characters", () => {
+  assert.throws(
+    () => buildMerkleCapsule([{ date: "2026-02-30", title: "Leap impossible" }]),
+    /non-existent calendar date/
+  );
+  const cap = buildMerkleCapsule([
+    { date: "2026-05-01", title: "Ship\u202eHidden\u0007Release", category: "shipping", impact: 12 },
+  ]);
+  assert.equal(cap.milestones[0].title, "Ship Hidden Release");
+  assert.equal(cap.milestones[0].impact, 10);
+});
+
+test("3. Base58 and Solana SPL Memo v2 transaction builder + RPC verifier", async () => {
+  const memoProgramBytes = decodeBase58(SOLANA_MEMO_V2_PROGRAM_ID);
+  assert.equal(memoProgramBytes.length, 32);
+  assert.equal(encodeBase58(memoProgramBytes), SOLANA_MEMO_V2_PROGRAM_ID);
+  const sysBytes = decodeBase58(SOLANA_SYSTEM_PROGRAM_ID);
+  assert.equal(sysBytes.length, 32);
+  assert.equal(encodeBase58(sysBytes), SOLANA_SYSTEM_PROGRAM_ID);
+
+  const capsule = buildMerkleCapsule(SAMPLE_2026_MILESTONES, "dustin");
+  const memoText = formatChronoMemo({
+    year: 2026,
+    merkleRoot: capsule.merkleRoot,
+    milestoneCount: capsule.milestoneCount,
+    owner: "dustin",
+  });
+  const tx = buildSolanaMemoTransaction({ memoText });
+  const rawTx = Buffer.from(tx.unsignedTxBase64, "base64");
+  assert.equal(rawTx[0], 1); // 1 required signature
+  assert.ok(rawTx.subarray(1, 65).every((byte) => byte === 0)); // unsigned placeholder
+  assert.ok(rawTx.toString("utf8").includes(capsule.merkleRoot));
+
+  const fakeSig = encodeBase58(new Uint8Array(64).fill(7));
+  const mockFetch = async (_url, init) => {
+    const reqBody = JSON.parse(init.body);
+    assert.equal(reqBody.method, "getTransaction");
+    return new Response(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        result: {
+          slot: 412345678,
+          blockTime: 1798700000,
+          meta: {
+            err: null,
+            logMessages: [
+              `Program ${SOLANA_MEMO_V2_PROGRAM_ID} invoke [1]`,
+              `Program log: Memo (len ${memoText.length}): "${memoText}"`,
+            ],
+          },
+          transaction: { message: { instructions: [] } },
+        },
+      }),
+      { status: 200 }
+    );
+  };
+
+  const okVerify = await verifySolanaMemoSignature({
+    signature: fakeSig,
+    expectedMerkleRoot: capsule.merkleRoot,
+    network: "devnet",
+    fetchImpl: mockFetch,
+  });
+  assert.equal(okVerify.verified, true);
+  assert.equal(okVerify.reason, "merkle_root_anchored_on_solana");
+
+  const mismatchVerify = await verifySolanaMemoSignature({
+    signature: fakeSig,
+    expectedMerkleRoot: "0".repeat(64),
+    network: "devnet",
+    fetchImpl: mockFetch,
+  });
+  assert.equal(mismatchVerify.verified, false);
+  assert.equal(mismatchVerify.reason, "memo_root_mismatch");
+});
+
+test("4. Gemini 2.5 Flash structured synthesis + offline fallback", async () => {
+  const capsule = buildMerkleCapsule(SAMPLE_2026_MILESTONES, "dustin");
+  const offline = synthesizeOffline(capsule);
+  assert.equal(offline.provider, "deterministic-offline");
+  assert.ok(offline.headline.includes("14 Verified Milestones"));
+
+  let capturedHeaders = null;
+  let capturedBody = null;
+  const mockFetch = async (url, init) => {
+    assert.ok(url.includes(GEMINI_MODEL));
+    capturedHeaders = init.headers;
+    capturedBody = JSON.parse(init.body);
+    return new Response(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    headline: "2026 Year of Systems & Security Engineering",
+                    executiveSummary: "Delivered 14 deterministic developer tools and benchmarks.",
+                    dominantThemes: ["Zero-dependency reliability", "Cryptographic auditability"],
+                    highlightMilestones: ["Go LLM Budget Gateway", "TreasuryGuard MCP Firewall"],
+                    goals2027: ["Publish 4 open-source security benchmarks"],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+      { status: 200 }
+    );
+  };
+
+  const online = await synthesizeWithGemini(capsule, { apiKey: "test-demo-key", fetchImpl: mockFetch });
+  assert.equal(online.provider, "google-gemini-api");
+  assert.equal(capturedHeaders["x-goog-api-key"], "test-demo-key");
+  assert.equal(capturedBody.generationConfig.responseMimeType, "application/json");
+  assert.equal(online.headline, "2026 Year of Systems & Security Engineering");
+});
+
+test("5. Public GitHub events parser and HTML/Markdown XSS sanitization", () => {
+  const events = [
+    {
+      type: "PushEvent",
+      created_at: "2026-08-15T10:00:00Z",
+      repo: { name: "octo/edge-tool" },
+      payload: { commits: [{ sha: "abc" }, { sha: "def" }] },
+    },
+    {
+      type: "ReleaseEvent",
+      created_at: "2026-09-01T12:00:00Z",
+      repo: { name: "octo/edge-tool" },
+      payload: {},
+    },
+  ];
+  const parsed = parseGitHubEventsToMilestones(events, "octo");
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].category, "shipping");
+
+  const maliciousCapsule = buildMerkleCapsule(
+    [
+      {
+        date: "2026-10-01",
+        title: "<script>alert(1)</script> | Pipe\nBreak",
+        category: "security",
+        summary: "Test <img src=x onerror=alert(2)>",
+        impact: 9,
+      },
+    ],
+    "alice"
+  );
+  const synth = synthesizeOffline(maliciousCapsule);
+  const html = renderStandaloneHtml(maliciousCapsule, synth, {
+    memoText: "CHRONO2026|v1|2026",
+    programId: SOLANA_MEMO_V2_PROGRAM_ID,
+  });
+  assert.equal(html.includes("<script>alert(1)</script>"), false);
+  assert.ok(html.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+
+  const md = renderDevToMarkdown(maliciousCapsule, synth, { memoText: "CHRONO2026|v1|2026" });
+  assert.ok(md.includes("\\| Pipe Break"));
+  assert.ok(md.includes("#newyearchallenge") || md.includes("newyearchallenge"));
+});
+
+test("6. HTTP server security headers, payload guards, exports, and 20x concurrency", async () => {
+  const mockFetch = async () => new Response("upstream down", { status: 503 });
+  const server = createArchiveServer({ fetchImpl: mockFetch });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+
+  try {
+    const health = await fetch(`${baseUrl}/healthz`);
+    assert.equal(health.status, 200);
+    assert.equal(health.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(health.headers.get("x-frame-options"), "DENY");
+
+    const sampleRes = await fetch(`${baseUrl}/api/sample`);
+    const sample = await sampleRes.json();
+    assert.equal(sample.capsule.milestoneCount, 14);
+    assert.ok(sample.anchor.memoText.includes(sample.capsule.merkleRoot));
+
+    const fallbackRes = await fetch(`${baseUrl}/api/capsule`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        owner: "dustin",
+        milestones: SAMPLE_2026_MILESTONES.slice(0, 4),
+        geminiApiKey: "invalid-key-triggers-fallback",
+      }),
+    });
+    assert.equal(fallbackRes.status, 200);
+    const fallbackData = await fallbackRes.json();
+    assert.equal(fallbackData.synthesis.provider, "deterministic-offline");
+    assert.ok(fallbackData.synthesisWarning.includes("Gemini fallback used"));
+
+    const oversized = JSON.stringify({ milestones: [{ date: "2026-01-01", title: "x".repeat(1200000) }] });
+    const tooLargeRes = await fetch(`${baseUrl}/api/capsule`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: oversized,
+    });
+    assert.equal(tooLargeRes.status, 413);
+
+    const htmlRes = await fetch(`${baseUrl}/api/export/html`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ owner: "dustin" }),
+    });
+    assert.equal(htmlRes.status, 200);
+    const htmlBody = await htmlRes.text();
+    assert.ok(htmlBody.includes("ChronoCapsule") || htmlBody.includes("2026 Time Capsule") || htmlBody.includes(sample.capsule.merkleRoot));
+
+    const mdRes = await fetch(`${baseUrl}/api/export/markdown`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ owner: "dustin" }),
+    });
+    assert.equal(mdRes.status, 200);
+    const mdBody = await mdRes.text();
+    assert.ok(mdBody.includes("Best Use of Solana"));
+    assert.ok(mdBody.includes("Best Use of Google AI"));
+
+    // 20-way concurrent /api/verify-proof burst
+    const proof = sample.capsule.proofs[3];
+    const milestone = sample.capsule.milestones[3];
+    const burst = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        fetch(`${baseUrl}/api/verify-proof`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            milestone,
+            siblings: proof.siblings,
+            merkleRoot: sample.capsule.merkleRoot,
+          }),
+        }).then((r) => r.json())
+      )
+    );
+    assert.equal(burst.filter((x) => x.valid).length, 20);
+
+    const metricsRes = await fetch(`${baseUrl}/metrics`);
+    const metricsText = await metricsRes.text();
+    assert.ok(metricsText.includes("chronocapsule_merkle_proofs_verified_total 20"));
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});

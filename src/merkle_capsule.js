@@ -1,0 +1,250 @@
+import crypto from "node:crypto";
+
+export const VALID_CATEGORIES = Object.freeze([
+  "shipping",
+  "oss",
+  "security",
+  "writing",
+  "learning",
+]);
+
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const CONTROL_RE = /[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g;
+
+export function sanitizeText(value, maxLen = 280) {
+  if (typeof value !== "string") return "";
+  return value.replace(CONTROL_RE, " ").replace(/\s+/g, " ").trim().slice(0, maxLen);
+}
+
+/**
+ * Deterministic canonical JSON serialization with sorted object keys.
+ * Ensures identical hashes across runtimes and insertion orders.
+ */
+export function canonicalJson(value) {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => canonicalJson(item)).join(",")}]`;
+  }
+  const keys = Object.keys(value).sort();
+  const parts = [];
+  for (const key of keys) {
+    if (value[key] === undefined) continue;
+    parts.push(`${JSON.stringify(key)}:${canonicalJson(value[key])}`);
+  }
+  return `{${parts.join(",")}}`;
+}
+
+export function sha256Hex(input) {
+  return crypto.createHash("sha256").update(input).digest("hex");
+}
+
+function hashLeaf(milestone) {
+  return sha256Hex(`CHRONO2026:LEAF:${canonicalJson(milestone)}`);
+}
+
+function hashPair(leftHex, rightHex) {
+  const ordered = leftHex <= rightHex ? [leftHex, rightHex] : [rightHex, leftHex];
+  return sha256Hex(`CHRONO2026:NODE:${ordered[0]}:${ordered[1]}`);
+}
+
+export function normalizeMilestone(raw, index = 0) {
+  if (!raw || typeof raw !== "object") {
+    throw new Error(`Milestone at index ${index} must be an object`);
+  }
+  const title = sanitizeText(raw.title, 140);
+  if (!title) {
+    throw new Error(`Milestone at index ${index} is missing a title`);
+  }
+  const dateStr = typeof raw.date === "string" ? raw.date.trim() : "";
+  const m = DATE_RE.exec(dateStr);
+  if (!m) {
+    throw new Error(`Milestone "${title}" has invalid date "${dateStr}" (expected YYYY-MM-DD)`);
+  }
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  const probe = new Date(Date.UTC(year, month - 1, day));
+  if (
+    probe.getUTCFullYear() !== year ||
+    probe.getUTCMonth() !== month - 1 ||
+    probe.getUTCDate() !== day
+  ) {
+    throw new Error(`Milestone "${title}" has non-existent calendar date "${dateStr}"`);
+  }
+
+  const rawCategory = sanitizeText(raw.category || "shipping", 32).toLowerCase();
+  const category = VALID_CATEGORIES.includes(rawCategory) ? rawCategory : "shipping";
+
+  const tags = Array.isArray(raw.tags)
+    ? [...new Set(raw.tags.map((t) => sanitizeText(String(t), 28).toLowerCase()).filter(Boolean))].slice(0, 6)
+    : [];
+
+  const impact = Number.isFinite(Number(raw.impact))
+    ? Math.max(1, Math.min(10, Math.round(Number(raw.impact))))
+    : 5;
+
+  const repoUrl = sanitizeText(raw.repoUrl || "", 200);
+  const safeRepoUrl = /^https:\/\/[a-zA-Z0-9.-]+/.test(repoUrl) ? repoUrl : "";
+
+  return {
+    id: sanitizeText(raw.id || `m-${dateStr}-${index + 1}`, 64),
+    date: dateStr,
+    title,
+    category,
+    summary: sanitizeText(raw.summary || "", 400),
+    impact,
+    tags,
+    repoUrl: safeRepoUrl,
+  };
+}
+
+export function normalizeMilestones(rawList) {
+  if (!Array.isArray(rawList) || rawList.length === 0) {
+    throw new Error("At least one 2026 milestone is required");
+  }
+  if (rawList.length > 500) {
+    throw new Error("Maximum 500 milestones per capsule");
+  }
+  const normalized = rawList.map((item, idx) => normalizeMilestone(item, idx));
+  normalized.sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title) || a.id.localeCompare(b.id));
+  return normalized;
+}
+
+export function computeArchiveMetrics(milestones) {
+  const monthlyCounts = Array.from({ length: 12 }, (_, idx) => ({
+    month: idx + 1,
+    label: new Date(Date.UTC(2026, idx, 1)).toLocaleString("en-US", { month: "short", timeZone: "UTC" }),
+    count: 0,
+    impactSum: 0,
+  }));
+  const categoryCounts = Object.fromEntries(VALID_CATEGORIES.map((c) => [c, 0]));
+  const tagCounts = new Map();
+  let totalImpact = 0;
+
+  for (const item of milestones) {
+    const monthIdx = Number(item.date.slice(5, 7)) - 1;
+    if (monthIdx >= 0 && monthIdx < 12) {
+      monthlyCounts[monthIdx].count += 1;
+      monthlyCounts[monthIdx].impactSum += item.impact;
+    }
+    categoryCounts[item.category] = (categoryCounts[item.category] || 0) + 1;
+    totalImpact += item.impact;
+    for (const tag of item.tags) {
+      tagCounts.set(tag, (tagCounts.get(tag) || 0) + 1);
+    }
+  }
+
+  let activeMonths = 0;
+  let longestStreakMonths = 0;
+  let currentStreak = 0;
+  let peakMonth = monthlyCounts[0];
+
+  for (const m of monthlyCounts) {
+    if (m.count > 0) {
+      activeMonths += 1;
+      currentStreak += 1;
+      if (currentStreak > longestStreakMonths) longestStreakMonths = currentStreak;
+    } else {
+      currentStreak = 0;
+    }
+    if (m.impactSum > peakMonth.impactSum || (m.impactSum === peakMonth.impactSum && m.count > peakMonth.count)) {
+      peakMonth = m;
+    }
+  }
+
+  const topTags = [...tagCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 8)
+    .map(([tag, count]) => ({ tag, count }));
+
+  const topMilestones = [...milestones]
+    .sort((a, b) => b.impact - a.impact || b.date.localeCompare(a.date))
+    .slice(0, 4);
+
+  return {
+    totalMilestones: milestones.length,
+    totalImpact,
+    averageImpact: Number((totalImpact / milestones.length).toFixed(2)),
+    activeMonths,
+    longestStreakMonths,
+    peakMonth,
+    monthlyCounts,
+    categoryCounts,
+    topTags,
+    topMilestones,
+  };
+}
+
+/**
+ * Builds a deterministic sorted-pair SHA-256 Merkle tree and inclusion proofs
+ * for every normalized milestone in the archive.
+ */
+export function buildMerkleCapsule(rawList, ownerHandle = "dustin") {
+  const milestones = normalizeMilestones(rawList);
+  const leaves = milestones.map((m) => hashLeaf(m));
+  const layers = [leaves];
+
+  let current = leaves;
+  while (current.length > 1) {
+    const next = [];
+    for (let i = 0; i < current.length; i += 2) {
+      const left = current[i];
+      const right = i + 1 < current.length ? current[i + 1] : current[i];
+      next.push(hashPair(left, right));
+    }
+    layers.push(next);
+    current = next;
+  }
+
+  const merkleRoot = current[0];
+  const proofs = milestones.map((m, idx) => {
+    const siblings = [];
+    let cursor = idx;
+    for (let level = 0; level < layers.length - 1; level += 1) {
+      const layer = layers[level];
+      const isRight = cursor % 2 === 1;
+      const siblingIdx = isRight ? cursor - 1 : Math.min(cursor + 1, layer.length - 1);
+      siblings.push(layer[siblingIdx]);
+      cursor = Math.floor(cursor / 2);
+    }
+    return {
+      milestoneId: m.id,
+      leafHash: leaves[idx],
+      siblings,
+    };
+  });
+
+  const metrics = computeArchiveMetrics(milestones);
+  return {
+    schema: "chronocapsule-2026/v1",
+    year: 2026,
+    owner: sanitizeText(ownerHandle || "dustin", 64) || "dustin",
+    merkleRoot,
+    milestoneCount: milestones.length,
+    milestones,
+    proofs,
+    metrics,
+  };
+}
+
+export function verifyMerkleProof(milestone, siblings, expectedRoot) {
+  if (!milestone || !Array.isArray(siblings) || typeof expectedRoot !== "string") {
+    return { valid: false, computedRoot: "", leafHash: "" };
+  }
+  const normalized = normalizeMilestone(milestone);
+  const leafHash = hashLeaf(normalized);
+  let acc = leafHash;
+  for (const sib of siblings) {
+    if (typeof sib !== "string" || !/^[0-9a-f]{64}$/.test(sib)) {
+      return { valid: false, computedRoot: "", leafHash };
+    }
+    acc = hashPair(acc, sib);
+  }
+  return {
+    valid: acc === expectedRoot,
+    computedRoot: acc,
+    leafHash,
+  };
+}

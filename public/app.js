@@ -1,0 +1,334 @@
+const CATEGORIES = ["all", "shipping", "oss", "security", "writing", "learning"];
+
+const state = {
+  bundle: null,
+  activeCategory: "all",
+  selectedMilestoneId: null,
+};
+
+function el(tag, className, textContent) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (textContent !== undefined) node.textContent = textContent;
+  return node;
+}
+
+function renderHeatmap(monthlyCounts) {
+  const container = document.getElementById("heatmapContainer");
+  container.replaceChildren();
+  const svgNs = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNs, "svg");
+  svg.setAttribute("viewBox", "0 0 620 132");
+  svg.setAttribute("width", "100%");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "2026 Monthly Activity Chart");
+
+  const maxImpact = Math.max(1, ...monthlyCounts.map((m) => m.impactSum));
+  monthlyCounts.forEach((m, idx) => {
+    const x = 16 + idx * 50;
+    const barH = m.impactSum === 0 ? 6 : Math.max(14, Math.round((m.impactSum / maxImpact) * 76));
+    const y = 92 - barH;
+    const opacity = m.count === 0 ? "0.22" : (0.45 + 0.55 * (m.impactSum / maxImpact)).toFixed(2);
+
+    const rect = document.createElementNS(svgNs, "rect");
+    rect.setAttribute("x", String(x));
+    rect.setAttribute("y", String(y));
+    rect.setAttribute("width", "40");
+    rect.setAttribute("height", String(barH));
+    rect.setAttribute("rx", "6");
+    rect.setAttribute("fill", "#38bdf8");
+    rect.setAttribute("fill-opacity", opacity);
+
+    const countText = document.createElementNS(svgNs, "text");
+    countText.setAttribute("x", String(x + 20));
+    countText.setAttribute("y", String(y - 6));
+    countText.setAttribute("text-anchor", "middle");
+    countText.setAttribute("font-size", "11");
+    countText.setAttribute("fill", "#e2e8f0");
+    countText.textContent = String(m.count);
+
+    const labelText = document.createElementNS(svgNs, "text");
+    labelText.setAttribute("x", String(x + 20));
+    labelText.setAttribute("y", "114");
+    labelText.setAttribute("text-anchor", "middle");
+    labelText.setAttribute("font-size", "11");
+    labelText.setAttribute("fill", "#94a3b8");
+    labelText.textContent = m.label;
+
+    svg.appendChild(rect);
+    svg.appendChild(countText);
+    svg.appendChild(labelText);
+  });
+
+  container.appendChild(svg);
+}
+
+function renderFilterPills() {
+  const row = document.getElementById("categoryFilters");
+  row.replaceChildren();
+  for (const cat of CATEGORIES) {
+    const btn = el("button", `filter-pill${state.activeCategory === cat ? " active" : ""}`, cat.toUpperCase());
+    btn.type = "button";
+    btn.addEventListener("click", () => {
+      state.activeCategory = cat;
+      renderFilterPills();
+      renderTimeline();
+    });
+    row.appendChild(btn);
+  }
+}
+
+async function inspectProof(milestone) {
+  state.selectedMilestoneId = milestone.id;
+  renderTimeline();
+  const proof = state.bundle.capsule.proofs.find((p) => p.milestoneId === milestone.id);
+  const res = await fetch("/api/verify-proof", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      milestone,
+      siblings: proof?.siblings || [],
+      merkleRoot: state.bundle.capsule.merkleRoot,
+    }),
+  });
+  const verified = await res.json();
+  document.getElementById("proofStatus").textContent = verified.valid
+    ? `VERIFIED inclusion proof for "${milestone.title}"`
+    : "Proof verification failed";
+  document.getElementById("proofDetails").textContent = JSON.stringify(
+    {
+      leafHash: verified.leafHash,
+      siblingCount: proof?.siblings?.length || 0,
+      computedRoot: verified.computedRoot,
+      valid: verified.valid,
+    },
+    null,
+    2
+  );
+}
+
+function renderTimeline() {
+  const list = document.getElementById("timelineList");
+  list.replaceChildren();
+  const items = state.bundle.capsule.milestones.filter(
+    (m) => state.activeCategory === "all" || m.category === state.activeCategory
+  );
+  for (const m of items) {
+    const btn = el("button", `milestone-item${state.selectedMilestoneId === m.id ? " selected" : ""}`);
+    btn.type = "button";
+    const meta = el("div", "milestone-meta");
+    meta.appendChild(el("span", "", `${m.date} · ${m.category.toUpperCase()}`));
+    meta.appendChild(el("span", "", `Impact ${m.impact}/10`));
+    btn.appendChild(meta);
+    btn.appendChild(el("div", "milestone-title", m.title));
+    if (m.summary) {
+      btn.appendChild(el("div", "milestone-desc", m.summary));
+    }
+    btn.addEventListener("click", () => inspectProof(m));
+    list.appendChild(btn);
+  }
+}
+
+function renderBundle(bundle) {
+  state.bundle = bundle;
+  const { capsule, anchor, synthesis } = bundle;
+  document.getElementById("ownerInput").value = capsule.owner;
+  document.getElementById("kpiCount").textContent = String(capsule.metrics.totalMilestones);
+  document.getElementById("kpiMonths").textContent = `${capsule.metrics.activeMonths}/12`;
+  document.getElementById("kpiStreak").textContent = `${capsule.metrics.longestStreakMonths}m`;
+  document.getElementById("kpiImpact").textContent = `${capsule.metrics.averageImpact}/10`;
+  document.getElementById("merkleRootText").textContent = capsule.merkleRoot;
+  document.getElementById("statusBadge").textContent = `Sealed · ${capsule.milestoneCount} milestones`;
+
+  renderHeatmap(capsule.metrics.monthlyCounts);
+
+  document.getElementById("synthProviderBadge").textContent = `${synthesis.provider} (${synthesis.model})`;
+  document.getElementById("synthHeadline").textContent = synthesis.headline;
+  document.getElementById("synthSummary").textContent = synthesis.executiveSummary;
+
+  const themesEl = document.getElementById("synthThemes");
+  themesEl.replaceChildren();
+  for (const t of synthesis.dominantThemes || []) themesEl.appendChild(el("li", "", t));
+
+  const goalsEl = document.getElementById("synthGoals");
+  goalsEl.replaceChildren();
+  for (const g of synthesis.goals2027 || []) goalsEl.appendChild(el("li", "", g));
+
+  document.getElementById("solanaMemoText").textContent = anchor.memoText;
+  document.getElementById("solanaTxPreview").textContent = anchor.unsignedTxBase64;
+
+  renderFilterPills();
+  renderTimeline();
+  if (capsule.milestones[0] && !state.selectedMilestoneId) {
+    inspectProof(capsule.milestones[0]);
+  }
+}
+
+async function rebuildCapsule() {
+  const res = await fetch("/api/capsule", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      owner: document.getElementById("ownerInput").value,
+      milestones: state.bundle?.capsule?.milestones,
+      geminiApiKey: document.getElementById("geminiKeyInput").value,
+    }),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Failed to build capsule");
+  renderBundle(data);
+}
+
+function downloadText(filename, mime, content) {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+document.getElementById("btnResetSample").addEventListener("click", async () => {
+  state.selectedMilestoneId = null;
+  const res = await fetch("/api/sample");
+  renderBundle(await res.json());
+});
+
+document.getElementById("btnRunGemini").addEventListener("click", rebuildCapsule);
+
+document.getElementById("btnImportGithub").addEventListener("click", async () => {
+  const username = document.getElementById("ownerInput").value.trim();
+  const res = await fetch("/api/github/import", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    document.getElementById("solanaVerifyResult").textContent = data.error || "GitHub import error";
+    return;
+  }
+  if (data.capsule) {
+    state.selectedMilestoneId = null;
+    renderBundle(data);
+  } else {
+    document.getElementById("solanaVerifyResult").textContent = data.warning || "No public events found";
+  }
+});
+
+document.getElementById("btnPrepareSolana").addEventListener("click", async () => {
+  const network = document.getElementById("solanaNetwork").value;
+  const res = await fetch("/api/solana/prepare", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      owner: state.bundle.capsule.owner,
+      milestones: state.bundle.capsule.milestones,
+      network,
+    }),
+  });
+  const data = await res.json();
+  if (res.ok) {
+    document.getElementById("solanaMemoText").textContent = data.transaction.memoText;
+    document.getElementById("solanaTxPreview").textContent = data.transaction.unsignedTxBase64;
+    document.getElementById("solanaVerifyResult").textContent = data.liveBlockhash
+      ? `Prepared against live ${network} slot ${data.slot}`
+      : data.rpcWarning || "Prepared unsigned Memo v2 transaction";
+  }
+});
+
+document.getElementById("btnVerifySolana").addEventListener("click", async () => {
+  const signature = document.getElementById("solanaSigInput").value.trim();
+  const network = document.getElementById("solanaNetwork").value;
+  const res = await fetch("/api/solana/verify", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      signature,
+      merkleRoot: state.bundle.capsule.merkleRoot,
+      network,
+    }),
+  });
+  const data = await res.json();
+  document.getElementById("solanaVerifyResult").textContent = res.ok
+    ? `${data.verified ? "VERIFIED" : "UNVERIFIED"} (${data.reason})`
+    : data.error;
+});
+
+document.getElementById("addMilestoneForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const tagsRaw = document.getElementById("mTags").value;
+  const newItem = {
+    id: `m-${Date.now()}`,
+    date: document.getElementById("mDate").value,
+    category: document.getElementById("mCategory").value,
+    title: document.getElementById("mTitle").value,
+    impact: Number(document.getElementById("mImpact").value),
+    tags: tagsRaw.split(",").map((x) => x.trim()).filter(Boolean),
+    summary: document.getElementById("mSummary").value,
+  };
+  const updated = [...state.bundle.capsule.milestones, newItem];
+  state.selectedMilestoneId = newItem.id;
+  const res = await fetch("/api/capsule", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      owner: document.getElementById("ownerInput").value,
+      milestones: updated,
+      geminiApiKey: document.getElementById("geminiKeyInput").value,
+    }),
+  });
+  renderBundle(await res.json());
+  document.getElementById("mTitle").value = "";
+  document.getElementById("mSummary").value = "";
+});
+
+document.getElementById("btnExportHtml").addEventListener("click", async () => {
+  const res = await fetch("/api/export/html", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      owner: state.bundle.capsule.owner,
+      milestones: state.bundle.capsule.milestones,
+    }),
+  });
+  const html = await res.text();
+  downloadText("chronocapsule-2026.html", "text/html", html);
+});
+
+document.getElementById("btnExportJson").addEventListener("click", () => {
+  downloadText("chronocapsule-2026.json", "application/json", JSON.stringify(state.bundle, null, 2));
+});
+
+document.getElementById("btnExportMd").addEventListener("click", async () => {
+  const res = await fetch("/api/export/markdown", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      owner: state.bundle.capsule.owner,
+      milestones: state.bundle.capsule.milestones,
+    }),
+  });
+  const md = await res.text();
+  document.getElementById("exportPreviewTitle").textContent = "DEV.to #newyearchallenge Submission Draft";
+  document.getElementById("exportPreviewBody").textContent = md;
+  document.getElementById("exportPreviewCard").classList.remove("hidden");
+});
+
+document.getElementById("btnCopyPreview").addEventListener("click", async () => {
+  const text = document.getElementById("exportPreviewBody").textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    document.getElementById("btnCopyPreview").textContent = "Copied!";
+  } catch {
+    document.getElementById("btnCopyPreview").textContent = "Copy manually";
+  }
+});
+
+(async () => {
+  const res = await fetch("/api/sample");
+  renderBundle(await res.json());
+})();
